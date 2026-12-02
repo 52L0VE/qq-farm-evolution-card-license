@@ -3,7 +3,8 @@
  * QQ Farm Automation Bot - 管理面板服务器
  *
  * 提供 Express + Socket.IO 管理面板后端：
- * - 所有者登录与密码修改
+ * - 用户认证（登录/注册/密码修改/密码重置）
+ * - 卡密管理（创建/查询/续费/领取记录）
  * - 账号管理（增删改查/启动停止/备注）
  * - 农场操作（种植/施肥/铲除/收获）
  * - 好友管理（列表/操作/拉黑）
@@ -37,6 +38,7 @@ const { createAdminAccountAccess } = require("./admin-account-access");
 const { registerAdminAuthRoutes } = require("./admin-auth-routes");
 const { registerMengkaNtBridge } = require("./mengka-nt-bridge");
 const { registerAdminBagRoutes } = require("./admin-bag-routes");
+const { registerAdminCardRoutes } = require("./admin-card-routes");
 const { registerAdminCareerRoutes } = require("./admin-career-routes");
 const { registerAdminCaptureRoutes, setEmbeddedCapture } = require("./admin-capture-routes");
 const { createCaptureCore } = require("../capture/index");
@@ -63,6 +65,7 @@ const { registerAdminShopRoutes } = require("./admin-shop-routes");
 const { createAdminSessionManager } = require("./admin-session-manager");
 const { registerAdminSuperAdminRoutes } = require("./admin-super-admin-routes");
 const { registerAdminSystemRoutes } = require("./admin-system-routes");
+const { registerAdminUserRoutes } = require("./admin-user-routes");
 const {
   registerAdminWxLoginReminderRoutes,
   registerWxLoginQrImageRoute,
@@ -79,14 +82,21 @@ const PUBLIC_API_PATHS = new Set([
   "/login",
   "/qr/create",
   "/qr/check",
+  "/card-claim/status",
+  "/card-claim/claim",
   "/game-version",
   "/public/login-links",
+  "/user-count",
   "/super-admin-announcement",
   "/super-admin-announcement/verify",
   "/changelog",
+  "/public/renew",
+  "/public/reset-password/verify",
+  "/public/reset-password/confirm",
   "/health",
 ]);
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
+const ONE_MINUTE_MS = 60 * 1000;
 const LOG_SNAPSHOT_LIMIT = 100;
 const HTTP_REQUEST_TIMEOUT_MS = 120 * 1000;
 const HTTP_HEADERS_TIMEOUT_MS = 16 * 1000;
@@ -338,7 +348,9 @@ function startAdminServer(dataProvider) {
     getSession: getAdminSession,
     hasToken: hasAdminToken,
     invalidateAdminSessionAndDisconnect,
+    invalidateAdminSessions,
     requireAdminToken,
+    updateAdminSessions,
   } = adminSessionManager;
 
   app.use(createFeedbackMiddleware({ hasAdminToken }));
@@ -365,6 +377,8 @@ function startAdminServer(dataProvider) {
   });
   const {
     checkAccountLimit,
+    checkAccountLimitInterval,
+    getAdminUserMutationError,
     requireAdminRole,
     requireDangerConfirmation,
     requireSuperAdminRole,
@@ -394,6 +408,7 @@ function startAdminServer(dataProvider) {
   );
   app.use("/login-assets", (req, res) => res.sendStatus(404));
   setInterval(cleanupInvalidAdminSessions, FIVE_MINUTES_MS);
+  setInterval(checkAccountLimitInterval, ONE_MINUTE_MS);
 
   registerAdminAuthRoutes({
     app,
@@ -401,6 +416,7 @@ function startAdminServer(dataProvider) {
     userStore,
     requireAdminToken,
     createAdminSession,
+    updateAdminSessions,
   });
   registerHealthRoute(app);
   // 二维码图片能力令牌是唯一需要在认证门前注册的只读端点（Bark 内嵌图）。
@@ -540,6 +556,26 @@ function startAdminServer(dataProvider) {
     requireDangerConfirmation,
     canAccessAccount,
     resolveAccountReference,
+  });
+  registerAdminCardRoutes({
+    app,
+    requireAdminToken,
+    requireAdminRole,
+    requireDangerConfirmation,
+    userStore,
+    adminLogger,
+  });
+  registerAdminUserRoutes({
+    app,
+    requireAdminToken,
+    requireAdminRole,
+    requireSuperAdminRole,
+    requireDangerConfirmation,
+    getAdminUserMutationError,
+    userStore,
+    adminLogger,
+    invalidateAdminSessions,
+    updateAdminSessions,
   });
   registerAdminCurrentUserRoutes({
     app,
