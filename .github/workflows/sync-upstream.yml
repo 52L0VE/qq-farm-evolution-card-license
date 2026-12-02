@@ -34,9 +34,31 @@ jobs:
             git remote set-url upstream https://github.com/Xb-Fishing/qq-farm-evolution.git
           git fetch upstream main --no-tags
 
+      - name: Audit upstream changes before merge
+        id: audit_pre
+        continue-on-error: true
+        run: node scripts/audit-card-license-sync.js --mode pre --theirs upstream/main --out audit-pre.md
+
       - name: Merge upstream, keeping card-license hunks on conflict
         run: |
           git merge --no-edit -X ours upstream/main
+
+      - name: Audit card license after merge
+        id: audit_post
+        continue-on-error: true
+        run: node scripts/audit-card-license-sync.js --mode post --theirs upstream/main --out audit-post.md
+
+      - name: Warn on audit findings
+        if: steps.audit_pre.outcome == 'failure' || steps.audit_post.outcome == 'failure'
+        run: echo "::warning::Card-license sync audit found high-risk changes. Download the audit-* artifacts and review manually."
+
+      - name: Upload audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: card-license-audit
+          path: audit-*.md
+          if-no-files-found: ignore
 
       - name: Push integrated branch
         run: |
