@@ -286,10 +286,6 @@ function leaveAccountRooms(socket) {
   }
 }
 
-function hasElevatedAdminRole(session) {
-  return session.role === "admin" || session.role === "super_admin";
-}
-
 function getSocketHandshakeToken(socket) {
   const authToken =
     socket.handshake.auth && socket.handshake.auth.token
@@ -352,6 +348,8 @@ function startAdminServer(dataProvider) {
     requireAdminToken,
     updateAdminSessions,
   } = adminSessionManager;
+
+  const getSocketSession = socket => getAdminSession(socket.data.adminToken);
 
   app.use(createFeedbackMiddleware({ hasAdminToken }));
   registerAdminFeedbackRoutes({ app, requireAdminToken });
@@ -584,10 +582,11 @@ function startAdminServer(dataProvider) {
     userStore,
     store,
   });
-  registerAdminAccountRoutes({
+  const emitLogSnapshots = registerAdminAccountRoutes({
     app,
     provider,
     getIo: () => io,
+    getSocketSession,
     addOrUpdateAccount,
     deleteAccount,
     findAccountByRef,
@@ -596,6 +595,7 @@ function startAdminServer(dataProvider) {
     resolveAccountReference,
     canAccessAccount,
     getAccessibleAccountIdsFromRequest,
+    getAccessibleAccountIdsForUser,
     userStore,
     sendProviderError,
     store,
@@ -627,22 +627,22 @@ function startAdminServer(dataProvider) {
       rawAccountRef && rawAccountRef !== "all"
         ? resolveAccountReference(rawAccountRef)
         : "";
-    const token = socket.data.adminToken;
-    const session = token ? getAdminSession(token) : null;
+    const currentUser = getSocketSession(socket);
+    if (!currentUser) {
+      leaveAccountRooms(socket);
+      delete socket.data.accountId;
+      return;
+    }
 
-    if (accountId && session && !hasElevatedAdminRole(session)) {
-      const accounts = getAccountsForUser();
-      const account = accounts.find((item) => item.id === accountId);
-      if (!account || account.username !== session.username) {
-        socket.emit("subscribed", {
-          accountId: "all",
-          error: "无权访问此账号",
-        });
-        leaveAccountRooms(socket);
-        socket.join("account:all");
-        socket.data.accountId = "";
-        return;
-      }
+    if (accountId && !canAccessAccount({ currentUser }, accountId)) {
+      socket.emit("subscribed", {
+        accountId: "all",
+        error: "无权访问此账号",
+      });
+      leaveAccountRooms(socket);
+      socket.join("account:all");
+      socket.data.accountId = "";
+      return;
     }
 
     leaveAccountRooms(socket);
@@ -659,7 +659,6 @@ function startAdminServer(dataProvider) {
 
     try {
       const subscribedAccountId = socket.data.accountId || "";
-      const socketUser = socket.data.user;
       if (
         subscribedAccountId &&
         provider &&
@@ -671,44 +670,7 @@ function startAdminServer(dataProvider) {
           status,
         });
       }
-      if (provider && typeof provider.getLogs === "function") {
-        let logs = provider.getLogs(subscribedAccountId, {
-          limit: LOG_SNAPSHOT_LIMIT,
-        });
-        if (!Array.isArray(logs)) logs = [];
-        if (socketUser) {
-          const accessibleAccountIds = getAccessibleAccountIdsForUser(socketUser);
-          logs = logs.filter((logEntry) => {
-            const logAccountId = logEntry.accountId || logEntry.id;
-            if (!logAccountId) return true;
-            return accessibleAccountIds.includes(logAccountId);
-          });
-        }
-        socket.emit("logs:snapshot", {
-          accountId: subscribedAccountId || "all",
-          logs,
-        });
-      }
-      if (provider && typeof provider.getAccountLogs === "function") {
-        let accountLogs = provider.getAccountLogs(LOG_SNAPSHOT_LIMIT);
-        if (!Array.isArray(accountLogs)) accountLogs = [];
-        if (subscribedAccountId) {
-          accountLogs = accountLogs.filter((logEntry) => {
-            const logAccountId = String(logEntry.accountId || logEntry.id || "");
-            return logAccountId === subscribedAccountId;
-          });
-        }
-        if (socketUser) {
-          const accessibleAccountIds = getAccessibleAccountIdsForUser(socketUser);
-          accountLogs = accountLogs.filter((logEntry) => {
-            const logAccountId = logEntry.accountId || logEntry.id;
-            return accessibleAccountIds.includes(logAccountId);
-          });
-        }
-        socket.emit("account-logs:snapshot", {
-          logs: accountLogs,
-        });
-      }
+      emitLogSnapshots(socket);
     } catch {}
   };
 
@@ -741,7 +703,6 @@ function startAdminServer(dataProvider) {
       return next(new Error("Unauthorized"));
     }
     socket.data.adminToken = token;
-    socket.data.user = getAdminSession(token);
     return next();
   });
   io.on("connection", (socket) => {
