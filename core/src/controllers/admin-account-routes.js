@@ -132,6 +132,7 @@ function registerAdminAccountRoutes({
   resolveAccountReference,
   canAccessAccount,
   getAccessibleAccountIdsFromRequest,
+  getAccessibleAccountIdsForUser,
   userStore,
   sendProviderError,
   store,
@@ -284,10 +285,9 @@ function registerAdminAccountRoutes({
         delete body.username;
       }
 
-      if (!isUpdate && currentUser && !isAdmin) {
+      if (!isUpdate && currentUser && !isAdmin && userStore?.DEFAULT_ACCOUNT_LIMIT) {
         const accountCount = getAccountsForUser(currentUser.username).length;
-        const accountLimit =
-          currentUser.accountLimit || userStore.DEFAULT_ACCOUNT_LIMIT || 2;
+        const accountLimit = currentUser.accountLimit || userStore.DEFAULT_ACCOUNT_LIMIT;
         if (accountCount >= accountLimit) {
           return res.status(403).json({
             ok: false,

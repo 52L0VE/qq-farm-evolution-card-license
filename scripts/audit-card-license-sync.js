@@ -147,18 +147,20 @@ function analyzePre(opts) {
     for (const hunk of file.hunks) {
       const upstreamRange = oldRange(hunk);
       const overlapping = localHunks.filter((h) => rangesOverlap(upstreamRange, oldRange(h)));
+      // Pre-merge: only hunks overlapping card-license changes can be shadowed
+      // by `-X ours`; non-overlapping upstream hunks merge cleanly.
+      if (!overlapping.length) continue;
+
       const missing = missingRuns(hunk.added, headContent);
       const kept = keptRemovals(hunk.removed, headContent);
-      if (!overlapping.length && !missing.length) continue;
 
-      const signals = [];
-      if (overlapping.length) signals.push('overlap-with-card-license-change');
-      if (missing.length) signals.push('upstream-added-lines-not-in-merged-side');
-      if (overlapping.length && kept.length >= 2) signals.push('upstream-removed-lines-still-present');
+      const signals = ['overlap-with-card-license-change'];
+      if (missing.length) signals.push('upstream-added-lines-may-be-lost');
+      if (kept.length >= 2) signals.push('upstream-removed-lines-may-be-kept');
 
       findings.push({
         file: file.file,
-        severity: overlapping.length && missing.length ? 'high' : 'medium',
+        severity: missing.length || kept.length >= 2 ? 'high' : 'medium',
         signals,
         upstreamHunk: hunk.header,
         localHunks: overlapping.map((h) => h.header),
@@ -178,6 +180,7 @@ function analyzePre(opts) {
       upstreamHunks: upstreamDiff.reduce((n, f) => n + f.hunks.length, 0),
       localFiles: localDiff.length,
       findings: findings.length,
+      high: findings.filter((f) => f.severity === 'high').length,
     },
     findings,
   };
@@ -284,9 +287,9 @@ function renderReport(result, opts) {
     lines.push(
       `- 上游改动文件：${result.stats.upstreamFiles}，hunk：${result.stats.upstreamHunks}`,
       `- 本地卡密侧改动文件：${result.stats.localFiles}`,
-      `- 可疑覆盖点：${result.stats.findings}`,
+      `- 与卡密改动重叠的上游 hunk：${result.stats.findings}（其中高风险 ${result.stats.high}）`,
       '',
-      '> 说明：本报告在合并前生成。`-X ours` 会在冲突处保留卡密侧版本；下面列出的上游改动可能与卡密补丁重叠，需要人工确认是否有上游修复被静默丢弃。',
+      '> 说明：本报告在合并前生成。只列出与卡密补丁改动行范围重叠的上游 hunk——这些是 `-X ours` 可能吞掉上游修复的位置；未重叠的上游改动会被正常合并，不需要审查。',
       '',
     );
   } else {
