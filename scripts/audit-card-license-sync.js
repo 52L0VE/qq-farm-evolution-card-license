@@ -107,7 +107,9 @@ function missingRuns(addedLines, headContent) {
   const runs = [];
   let run = [];
   const flush = () => {
-    if (run.length >= 2 && run.every((l) => !headContent.includes(l))) runs.push(run.slice());
+    // A single missing line inside an overlapping hunk can break runtime
+    // (e.g. a dropped destructured parameter), so flag runs of one line too.
+    if (run.length >= 1 && run.every((l) => !headContent.includes(l))) runs.push(run.slice());
     run = [];
   };
   for (const raw of addedLines) {
