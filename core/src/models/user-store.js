@@ -11,7 +11,7 @@ const CARD_CLAIM_FILE = getDataFile('card-claim.json');
 
 // ==================== 常量 ====================
 
-const DEFAULT_ACCOUNT_LIMIT = 2;
+const DEFAULT_ACCOUNT_LIMIT = 1;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 

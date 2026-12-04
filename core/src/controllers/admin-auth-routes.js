@@ -117,7 +117,7 @@ function registerAdminAuthRoutes({
         role: validationResult.role,
         card: validationResult.card,
         accountLimit:
-          validationResult.accountLimit || userStore.DEFAULT_ACCOUNT_LIMIT || 2,
+          validationResult.accountLimit || userStore.DEFAULT_ACCOUNT_LIMIT || 1,
         user: { username: validationResult.username },
         mustChangePassword: validationResult.mustChangePassword || false,
       },
