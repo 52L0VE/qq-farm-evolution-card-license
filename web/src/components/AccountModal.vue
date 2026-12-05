@@ -129,6 +129,8 @@ function acceptQqCode(value: { code: string, nickname: string }) {
   if (!form.name.trim() && !props.editData)
     form.name = value.nickname.trim().slice(0, 32) || 'QQ扫码账号'
   activeTab.value = 'manual'
+  // 扫码取码成功后自动提交保存
+  void submitManual()
 }
 
 const captureHelpSteps = computed(() => captureHelpMode.value === 'first'

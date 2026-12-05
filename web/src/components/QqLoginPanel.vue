@@ -104,6 +104,8 @@ function displayTask(data: any) {
   state.value = data.status
   qrImage.value = ['waiting_scan', 'scanned'].includes(data.status) ? data.qrImage : ''
   message.value = ({ waiting_scan: '请使用 QQ 扫码', scanned: '已扫码，请在 QQ 中确认', confirmed: '扫码已确认，请点击获取农场登录码', cancelled: '扫码已取消', expired: '二维码已过期', failed: '扫码失败，请取消后重新开始' } as Record<string, string>)[data.status]!
+  if (data.status === 'confirmed' && !codeRequested)
+    void getCode()
   const g = generation
   clearTimeout(expiryTimer)
   expiryTimer = setTimeout(() => {
