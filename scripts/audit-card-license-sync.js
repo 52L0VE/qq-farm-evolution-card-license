@@ -253,12 +253,16 @@ function analyzePost(opts, patchCommit) {
       signals: ['private-ui-file-missing'],
       detail: 'Sidebar file not present in the merged tree',
     });
-  } else if (/github\.com|i-carbon-logo-github|开源地址/.test(sidebar)) {
+  }
+  const sourceMarkers = gitTry(['grep', '-I', '-n', '-E',
+    'XyhTender/qq-farm-automation-bot|i-carbon-logo-github|开源地址|Xb-Fishing/qq-farm-evolution',
+    opts.ours, '--', 'web/src']);
+  if (sourceMarkers) {
     findings.push({
-      file: PRIVATE_UI_FILE,
+      file: 'web/src',
       severity: 'high',
       signals: ['source-link-visible'],
-      detail: 'Sidebar still exposes a source code link',
+      detail: 'Source-link marker found in frontend source',
     });
   }
 

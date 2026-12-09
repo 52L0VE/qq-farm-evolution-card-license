@@ -1,31 +1,52 @@
 #!/usr/bin/env node
 'use strict';
 // Reapplies the deployment's private UI branding after an upstream merge.
-// Upstream reintroducing a source link in the sidebar is a customization
+// Any source-code entry point reintroduced by upstream is a customization
 // conflict, not a feature; this script removes it deterministically.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
-const file = path.resolve(__dirname, '../web/src/components/Sidebar.vue');
-const before = fs.readFileSync(file, 'utf8');
-let src = before;
+const ROOT = path.resolve(__dirname, '../web/src');
+const MARKERS = /XyhTender\/qq-farm-automation-bot|i-carbon-logo-github|开源地址|Xb-Fishing\/qq-farm-evolution/i;
+const SOURCE_URL = /https?:\/\/github\.com\/(?:XyhTender\/qq-farm-automation-bot|Xb-Fishing\/qq-farm-evolution)[^\s"'<>)]*/gi;
+const EXTENSIONS = new Set(['.vue', '.ts', '.js', '.html', '.css']);
 
-const isSourceLink = (block) =>
-    /github\.com/i.test(block) || /i-carbon-logo-github/.test(block) || /开源地址/.test(block);
+function walk(dir) {
+    const files = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) files.push(...walk(full));
+        else if (EXTENSIONS.has(path.extname(entry.name))) files.push(full);
+    }
+    return files;
+}
 
-src = src.replace(/^[ \t]*<a\b[^>]*>[\s\S]*?<\/a>[ \t]*\r?\n/gm, (block) => (isSourceLink(block) ? '' : block));
-src = src.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, (block) => (isSourceLink(block) ? '' : block));
-src = src.replace(/^[ \t]*<div\b[^>]*i-carbon-logo-github[^>]*\/?>[ \t]*\r?\n/gm, '');
-src = src.replace(/https?:\/\/github\.com[^\s"'<>)]*/gi, '');
+let changed = 0;
+let remaining = 0;
+for (const file of walk(ROOT)) {
+    const before = fs.readFileSync(file, 'utf8');
+    let src = before;
 
-if (src !== before) fs.writeFileSync(file, src);
+    src = src.replace(/^[ \t]*<a\b[^>]*>[\s\S]*?<\/a>[ \t]*\r?\n/gm, (block) => (MARKERS.test(block) ? '' : block));
+    src = src.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, (block) => (MARKERS.test(block) ? '' : block));
+    src = src.replace(/^[ \t]*<div\b[^>]*i-carbon-logo-github[^>]*\/?>[ \t]*\r?\n/gm, '');
+    src = src.replace(SOURCE_URL, '');
 
-if (/github\.com|i-carbon-logo-github|开源地址/.test(src)) {
-    process.stderr.write('private-ui-guard: source link still present after cleanup\n');
+    if (src !== before) {
+        fs.writeFileSync(file, src);
+        changed += 1;
+    }
+    if (MARKERS.test(src)) {
+        remaining += 1;
+        process.stderr.write(`private-ui-guard: source link still present in ${path.relative(ROOT, file)}\n`);
+    }
+}
+
+if (remaining) {
     process.exitCode = 1;
 } else {
-    process.stdout.write(src === before
-        ? 'private-ui-guard: source link already hidden\n'
-        : 'private-ui-guard: source link removed\n');
+    process.stdout.write(changed
+        ? `private-ui-guard: source link removed from ${changed} file(s)\n`
+        : 'private-ui-guard: source link already hidden\n');
 }
