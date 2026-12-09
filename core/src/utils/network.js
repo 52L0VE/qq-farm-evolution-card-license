@@ -45,12 +45,16 @@ function applyServerVersionInfo(versionInfo) {
     // 直接采纳会把已升级的客户端降级，下一次重连必然被踢「版本过低」。
     // 只接受严格更新的版本，其余仅记录。
     if (validClientVersion(CONFIG.clientVersion) && compareClientVersions(clientVersion, CONFIG.clientVersion) <= 0) {
-        log('系统', `忽略服务端非升级版本信息: ${clientVersion} <= ${CONFIG.clientVersion}`, {
-            module: 'network',
-            event: 'server_version_ignored',
-            serverVersion: clientVersion,
-            currentVersion: CONFIG.clientVersion,
-        });
+        // 每次心跳都会带同一个占位版本，只记一条，避免刷日志。
+        if (!ignoredServerVersions.has(clientVersion)) {
+            ignoredServerVersions.add(clientVersion);
+            log('系统', `忽略服务端非升级版本信息: ${clientVersion} <= ${CONFIG.clientVersion}`, {
+                module: 'network',
+                event: 'server_version_ignored',
+                serverVersion: clientVersion,
+                currentVersion: CONFIG.clientVersion,
+            });
+        }
         return false;
     }
     const previous = CONFIG.clientVersion;
@@ -100,6 +104,8 @@ let requestsStopping = false;
 // 风控探针观察：未知推送只记首次类型，不解析、不响应、不重试；上限避免恶意类型刷日志/内存。
 const unknownNotifyTypes = new Set();
 const MAX_UNKNOWN_NOTIFY_TYPES = 32;
+// 服务端回灌的占位版本只记一条，不重复刷日志。
+const ignoredServerVersions = new Set();
 let wsErrorState = { code: 0, at: 0, message: '' };
 const networkScheduler = createScheduler('network');
 let tsdkRuntime = null;
