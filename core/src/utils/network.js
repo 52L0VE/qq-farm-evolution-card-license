@@ -20,7 +20,7 @@ const { createGatewayToken } = require('./gateway-token');
 const { TsdkRuntime } = require('./tsdk-runtime');
 const requestGovernor = require('../services/request-governor');
 
-const { CLIENT_VERSION_RE } = require('../runtime/client-runtime-version');
+const { CLIENT_VERSION_RE, validClientVersion, compareClientVersions } = require('../runtime/client-runtime-version');
 const PASSIVE_NOTIFICATIONS = new Set([
     'gamepb.achievepb.AchieveRedDotNotify',
     'gamepb.illustratedpb.IllustratedRewardRedDotNotifyV2',
@@ -41,6 +41,18 @@ function extractServerClientVersion(versionInfo) {
 function applyServerVersionInfo(versionInfo) {
     const clientVersion = extractServerClientVersion(versionInfo);
     if (!clientVersion || clientVersion === CONFIG.clientVersion) return false;
+    // 实测网关登录回包会回灌 0.1.0.0 这类占位/低于当前的值；
+    // 直接采纳会把已升级的客户端降级，下一次重连必然被踢「版本过低」。
+    // 只接受严格更新的版本，其余仅记录。
+    if (validClientVersion(CONFIG.clientVersion) && compareClientVersions(clientVersion, CONFIG.clientVersion) <= 0) {
+        log('系统', `忽略服务端非升级版本信息: ${clientVersion} <= ${CONFIG.clientVersion}`, {
+            module: 'network',
+            event: 'server_version_ignored',
+            serverVersion: clientVersion,
+            currentVersion: CONFIG.clientVersion,
+        });
+        return false;
+    }
     const previous = CONFIG.clientVersion;
     CONFIG.clientVersion = clientVersion;
     log('系统', `服务端版本信息已自动更新客户端版本: ${previous} -> ${clientVersion}`);
@@ -1010,11 +1022,25 @@ function scheduleReconnect(reason) {
     });
 }
 
+// 网关从 2026-12-09 起对新版本握手要求显式 openID（空值直接 400 "missing openid parameter"）。
+// 这里只读取本账号已保存的 openId，不新增请求、不改凭据。
+function resolveAccountOpenId() {
+    try {
+        const accountId = String(process.env.FARM_ACCOUNT_ID || '').trim();
+        if (!accountId) return '';
+        const data = getStoreModule().getAccounts?.();
+        const accounts = data && Array.isArray(data.accounts) ? data.accounts : [];
+        const account = accounts.find(item => String(item.id || '') === accountId);
+        return String(account && account.openId || '').trim();
+    } catch { return ''; }
+}
+
 function connect(code, onLoginSuccess) {
     networkStopped = false;
     savedLoginCallback = onLoginSuccess;
     if (code) savedCode = code;
-    const url = `${CONFIG.serverUrl}?platform=${CONFIG.platform}&os=${CONFIG.os}&ver=${CONFIG.clientVersion}&code=${savedCode}&openID=`;
+    const openId = encodeURIComponent(resolveAccountOpenId());
+    const url = `${CONFIG.serverUrl}?platform=${CONFIG.platform}&os=${CONFIG.os}&ver=${CONFIG.clientVersion}&code=${savedCode}&openID=${openId}`;
     closeCurrentWs({ terminate: true });
 
     // 获取设备协议配置
