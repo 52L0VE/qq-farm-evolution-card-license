@@ -1,3 +1,4 @@
+const { isTerminalConnectionError } = require('../runtime/connection-errors');
 
 // Persistent-session async operation tracking.
 if (globalThis.process?.env?.FARM_SESSION_BUSINESS === '1') {
@@ -346,7 +347,7 @@ function isDailyRoutineEnabled() { return true; }
 async function runDailyRoutineStep(key, runner, getState, force = false) {
     if (pauseRemainMsNow() > 0) { lastDailyRunDate = ''; return; }
     const accountId = process.env.FARM_ACCOUNT_ID || '';
-    if (!force && isDailyRoutineDone(accountId, key)) return;
+    if (!force && key !== 'email_rewards' && isDailyRoutineDone(accountId, key)) return;
     await runner(force);
     const state = typeof getState === 'function' ? getState() : null;
     if (state && state.doneToday) markDailyRoutineDone(accountId, key);
@@ -1345,6 +1346,8 @@ async function startBot(config) {
 
     const { code, platform } = config;
     CONFIG.platform = platform || 'qq';
+    const { configuredClientVersion } = require('../runtime/client-runtime-version');
+    CONFIG.clientVersion = configuredClientVersion(CONFIG.platform, require('../models/store').getSystemConfig?.());
 
     await loadProto();
     log('系统', '正在连接服务器...');
@@ -1439,7 +1442,7 @@ function onKickout(info) {
     log('系统', `检测到踢下线，准备自动停止账号。原因: ${  reason}`);
     require('../services/daily-events').recordEvent(
         process.env.FARM_ACCOUNT_ID || '', 'warn', 'kickout', `被踢下线：${reason}`);
-    sendToMaster({ type: 'account_kicked', reason });
+    sendToMaster({ type: 'account_kicked', reason, code: info?.code });
     workerScheduler.setTimeoutTask('kickout_stop', 500, onTimer_kickout_stop);
 }
 
@@ -2086,9 +2089,7 @@ async function getDailyGiftOverview() {
         ? await getGrowthTaskStateLikeApp()
         : { doneToday: false, completedCount: 0, totalCount: 0, tasks: [] };
 
-    const emailState = withPersistedDone('email_rewards', getEmailDailyState
-        ? getEmailDailyState()
-        : { doneToday: false, lastCheckAt: 0 });
+    const emailState = getEmailDailyState ? getEmailDailyState() : { doneToday: false, lastCheckAt: 0 };
 
     const freeGiftState = withPersistedDone('mall_free_gifts', getFreeGiftDailyState
         ? getFreeGiftDailyState()
@@ -2403,15 +2404,15 @@ function bindWorkerNetworkEvents() {
     }
     onWsError = (wsErr) => {
         if (globalThis.process?.env?.FARM_SESSION_BUSINESS === '1') return;
-        if ((Number(wsErr?.code) || 0) !== 400) return;
+        if (!isTerminalConnectionError(wsErr?.code)) return;
         const now = Date.now();
         if (now - wsErrorHandledAt < 5000) return;
         wsErrorHandledAt = now;
 
-        log('系统', '连接被拒绝，可能需要更新 Code');
+        log('系统', Number(wsErr.code) === 400 ? '连接被拒绝，可能需要更新 Code' : '登录会话初始化失败，已停止连接');
         sendToMaster({
             type: 'ws_error',
-            code: 400,
+            code: Number(wsErr.code),
             message: wsErr?.message || ''
         });
         if (isRunning) {
@@ -2469,10 +2470,12 @@ function onTimer_daily_routine_interval() {
         if (!friendSyncPaused) void require('../services/manual-commerce').runDogAutoFeeding().catch(() => null);
         const today = getLocalDateKey();
         const isNewDay = today !== lastDailyRunDate;
-        const retryDue = !isNewDay && typeof hasPendingDailyRoutine === 'function'
-            && lastDailyAttemptAt > 0 && Date.now() - lastDailyAttemptAt >= DAILY_ROUTINE_RETRY_MS
-            && hasPendingDailyRoutine(process.env.FARM_ACCOUNT_ID || '');
-        if (!isNewDay && !retryDue) return;
+        if (!isNewDay && !(lastDailyAttemptAt > 0 && Date.now() - lastDailyAttemptAt >= DAILY_ROUTINE_RETRY_MS)) return;
+        if (friendSyncPaused) return;
+        if (!isNewDay && !hasPendingDailyRoutine(process.env.FARM_ACCOUNT_ID || '')) {
+            lastDailyAttemptAt = Date.now();
+            return checkAndClaimEmails().catch(() => null);
+        }
         lastDailyRunDate = today;
         lastDailyAttemptAt = Date.now();
         return runDailyRoutines(false)
