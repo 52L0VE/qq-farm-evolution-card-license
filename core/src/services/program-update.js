@@ -49,8 +49,12 @@ function release(dataDir, runId) {
 }
 function assertTrustedOrigin(root) {
     const origin = cp.execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    if (!['git@github.com:Xb-Fishing/qq-farm-evolution.git', 'https://github.com/Xb-Fishing/qq-farm-evolution.git',
-        'https://github.com/Xb-Fishing/qq-farm-evolution'].includes(origin)) throw new Error('untrusted_update_source');
+    if (!['git@github.com:qq805141715/qq-farm-evolution-card-license.git',
+        'https://github.com/qq805141715/qq-farm-evolution-card-license.git',
+        'https://github.com/qq805141715/qq-farm-evolution-card-license',
+        // On servers without outbound GitHub access, origin is rewritten to this
+        // local bare mirror of the same repository. It stays the owner's source.
+        '/opt/qq-farm-evolution-origin.git'].includes(origin)) throw new Error('untrusted_update_source');
 }
 function busyEvolution(dataDir, sourceCommit = '') {
     try { const s = read(path.join(dataDir, 'activity-evolve-state.json'));

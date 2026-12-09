@@ -20,9 +20,9 @@ function fixture() {
 function put(dir, file, data) { const target = path.resolve(dir, file); assert.ok(target.startsWith(dir + path.sep)); updater.put(target, data); return target; }
 test('update source accepts only the fixed owner repository; arbitrary branches, shell URLs and other repositories fail', () => {
     const dir = fixture(); cp.execFileSync('git', ['init', '-q', dir]);
-    cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:Xb-Fishing/qq-farm-evolution.git'], { cwd: dir });
+    cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:qq805141715/qq-farm-evolution-card-license.git'], { cwd: dir });
     assert.doesNotThrow(() => updater.assertTrustedOrigin(dir));
-    for (const url of ['https://github.com/other/repository.git', 'ext::danger', '/tmp/arbitrary', 'https://github.com/Xb-Fishing/qq-farm-evolution.git#other']) {
+    for (const url of ['https://github.com/other/repository.git', 'ext::danger', '/tmp/arbitrary', 'https://github.com/qq805141715/qq-farm-evolution-card-license.git#other']) {
         cp.execFileSync('git', ['remote', 'set-url', 'origin', url], { cwd: dir }); assert.throws(() => updater.assertTrustedOrigin(dir), /untrusted/);
     }
 });
@@ -114,7 +114,7 @@ test('an unchanged installed overlay cannot authorize mutated private or public 
 
 test('a worker that exits before its first stage releases only its own queued lock', async () => {
     const dir = fixture(); const repo = path.join(dir, 'repo'); fs.mkdirSync(repo);
-    cp.execFileSync('git', ['init', '-q', repo]); cp.execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd: repo }); cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:Xb-Fishing/qq-farm-evolution.git'], { cwd: repo });
+    cp.execFileSync('git', ['init', '-q', repo]); cp.execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '--allow-empty', '-qm', 'fixture'], { cwd: repo }); cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:qq805141715/qq-farm-evolution-card-license.git'], { cwd: repo });
     const data = path.join(dir, 'data'); fs.mkdirSync(data);
     put(data, 'private-config.json', { evolutionKnowledgeDir: path.join(dir, 'artifacts') });
     put(data, 'program-update.json', { phase: 'available', currentCommit: cp.execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), targetCommit: 'b'.repeat(40), latestVersion: '1.1.0' });
@@ -169,7 +169,7 @@ test('version checks report no update and never overwrite an update that began d
     const file = path.resolve(dir, 'package.json'); assert.equal(path.dirname(file), dir); fs.writeFileSync(file, '{}');
     cp.execFileSync('git', ['add', '.'], { cwd: dir });
     cp.execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'base'], { cwd: dir });
-    cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:Xb-Fishing/qq-farm-evolution.git'], { cwd: dir });
+    cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:qq805141715/qq-farm-evolution-card-license.git'], { cwd: dir });
     const head = cp.execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
     const dataDir = path.join(dir, 'data');
     put(dataDir, 'program-update.json', { phase: 'idle', currentCommit: head });
@@ -242,7 +242,7 @@ test('administrators can check and install; ordinary users are denied and local 
 test('late checks cannot replace a newer check or a completed update transaction', async () => {
     const dir = fixture(); cp.execFileSync('git', ['init', '-q', dir]);
     cp.execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '--allow-empty', '-qm', 'base'], { cwd: dir });
-    cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:Xb-Fishing/qq-farm-evolution.git'], { cwd: dir });
+    cp.execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:qq805141715/qq-farm-evolution-card-license.git'], { cwd: dir });
     const head = cp.execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim();
     const dataDir = path.join(dir, 'data');
     for (const completed of [false, true]) {
@@ -264,7 +264,7 @@ test('an internal published handoff releases only its own pending transaction an
     for (const scenario of ['own', 'wrong', 'active', 'blocked']) {
         const dir = fixture(); const repo = path.join(dir, 'repo'); fs.mkdirSync(repo);
         cp.execFileSync('git', ['init', '-q', repo]); cp.execFileSync('git', ['config', 'user.name', 'fixture'], { cwd: repo }); cp.execFileSync('git', ['config', 'user.email', 'fixture@users.noreply.github.com'], { cwd: repo });
-        fs.mkdirSync(path.join(repo, 'core')); fs.writeFileSync(path.join(repo, 'core/package.json'), JSON.stringify({version:'1.0.0'}));cp.execFileSync('git',['add','.'],{cwd:repo});cp.execFileSync('git',['commit','-qm','fixture'],{cwd:repo});cp.execFileSync('git',['remote','add','origin','https://github.com/Xb-Fishing/qq-farm-evolution.git'],{cwd:repo});
+        fs.mkdirSync(path.join(repo, 'core')); fs.writeFileSync(path.join(repo, 'core/package.json'), JSON.stringify({version:'1.0.0'}));cp.execFileSync('git',['add','.'],{cwd:repo});cp.execFileSync('git',['commit','-qm','fixture'],{cwd:repo});cp.execFileSync('git',['remote','add','origin','https://github.com/qq805141715/qq-farm-evolution-card-license.git'],{cwd:repo});
         const target='b'.repeat(40); put(dir,'activity-evolve-state.json',{status:scenario==='blocked'?'review_blocked':'pending_apply',commit:target,activeRun:scenario==='active'?{pid:123}:null});let spawns=0;
         const args={root:repo,dataDir:dir,publishedTarget:{commit:target,version:'1.0.1'},sourceCommit:scenario==='wrong'?'c'.repeat(40):target,resolvePane:()=>'%fixture',spawn:()=>{spawns++;const child=new(require('node:events').EventEmitter)();child.unref=()=>{};return child;}};
         if(scenario==='own'){assert.equal(updater.begin(args).phase,'queued');assert.equal(spawns,1);}else{assert.throws(()=>updater.begin(args),/evolution_busy/);assert.equal(spawns,0);assert.equal(updater.lockHeld(dir),false);}

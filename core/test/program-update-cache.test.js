@@ -134,7 +134,7 @@ test('the real update worker applies a published release without any acceptance 
     const f = fixture();
     fs.appendFileSync(path.join(f.root, '.gitignore'), '\n/core/data/\n');
     f.git(['add', '.']); f.git(['commit', '-qm', 'synthetic data boundary']);
-    f.git(['remote', 'add', 'origin', 'https://github.com/Xb-Fishing/qq-farm-evolution.git']);
+    f.git(['remote', 'add', 'origin', 'https://github.com/qq805141715/qq-farm-evolution-card-license.git']);
     const baseline = f.git(['rev-parse', 'HEAD']); const runId = 'cache-worker';
     const taskRoot = path.join(f.root, 'tmp/evolution-workspaces', runId, 'task');
     fs.mkdirSync(path.dirname(taskRoot), { recursive: true }); f.git(['worktree', 'add', '-q', '--detach', taskRoot, baseline]);
