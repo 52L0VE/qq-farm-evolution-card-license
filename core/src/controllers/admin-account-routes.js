@@ -102,8 +102,10 @@ function parseOfficialGatewayUrl(value) {
     || url.pathname !== "/prod/ws") return null;
   const code = String(url.searchParams.get("code") || "").trim();
   const clientVersion = String(url.searchParams.get("ver") || "").trim();
+  // 网关 2026-12-09 起要求 QQ 侧带 openID；抓包链接里如果带了就一并保存，避免重建 URL 时丢失。
+  const openId = String(url.searchParams.get("openID") || url.searchParams.get("openid") || "").trim();
   if (!code || !CLIENT_VERSION_RE.test(clientVersion)) return null;
-  return { code, clientVersion };
+  return { code, clientVersion, openId };
 }
 
 function syncGatewayClientVersion(gateway, store, updateRuntimeConfig) {
@@ -315,7 +317,10 @@ function registerAdminAccountRoutes({
       if (body.gatewayUrl && !gateway) {
         return res.status(400).json({ ok: false, error: "WebSocket URL 无效或缺少有效的 code/ver" });
       }
-      if (gateway) body.code = gateway.code;
+      if (gateway) {
+        body.code = gateway.code;
+        if (gateway.openId) body.openId = gateway.openId;
+      }
       delete body.gatewayUrl;
       const currentUser = req.currentUser;
       const isUpdate = !!body.id;
