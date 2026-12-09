@@ -206,6 +206,8 @@ const CRITICAL_MARKERS = [
   ['core/src/models/user-store.js', ['cardCode', 'registerUser']],
 ];
 
+const PRIVATE_UI_FILE = 'web/src/components/Sidebar.vue';
+
 function analyzePost(opts, patchCommit) {
   const findings = [];
   const treeFiles = new Set(git(['ls-tree', '-r', '--name-only', opts.ours]).split('\n'));
@@ -243,6 +245,23 @@ function analyzePost(opts, patchCommit) {
     }
   }
 
+  const sidebar = refContent(opts.ours, PRIVATE_UI_FILE);
+  if (sidebar === null) {
+    findings.push({
+      file: PRIVATE_UI_FILE,
+      severity: 'high',
+      signals: ['private-ui-file-missing'],
+      detail: 'Sidebar file not present in the merged tree',
+    });
+  } else if (/github\.com|i-carbon-logo-github|开源地址/.test(sidebar)) {
+    findings.push({
+      file: PRIVATE_UI_FILE,
+      severity: 'high',
+      signals: ['source-link-visible'],
+      detail: 'Sidebar still exposes a source code link',
+    });
+  }
+
   if (patchCommit) {
     const deletedByUpstream = gitTry(['show', '--diff-filter=D', '--name-only', '--format=', patchCommit]);
     if (deletedByUpstream) {
@@ -264,6 +283,7 @@ function analyzePost(opts, patchCommit) {
     base: git(['rev-parse', '--short', opts.ours]).trim(),
     stats: {
       criticalFiles: CRITICAL_FILES.length,
+      privateUiChecks: 1,
       findings: findings.length,
     },
     findings,
@@ -297,9 +317,10 @@ function renderReport(result, opts) {
   } else {
     lines.push(
       `- 关键文件检查：${result.stats.criticalFiles} 项`,
+      `- 私密界面检查：${result.stats.privateUiChecks} 项`,
       `- 异常：${result.stats.findings}`,
       '',
-      '> 说明：本报告在合并后生成，验证卡密授权核心文件与关键路由是否仍然存在。',
+      '> 说明：本报告在合并后生成，验证卡密授权核心文件、关键路由以及侧边栏源码链接是否已隐藏。',
       '',
     );
   }

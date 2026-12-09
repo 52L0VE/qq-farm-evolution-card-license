@@ -699,15 +699,6 @@ async function copyToken() {
       <div class="mt-1 flex items-center justify-between text-[11px] font-mono opacity-45" style="color: var(--theme-text);">
         <div class="flex items-center gap-2">
           <span>Web v{{ version }}</span>
-          <a
-            href="https://github.com/XyhTender/qq-farm-automation-bot"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="开源地址"
-            class="inline-flex items-center transition-colors hover:opacity-70"
-          >
-            <div class="i-carbon-logo-github text-base" />
-          </a>
         </div>
         <span v-if="serverVersion">Core v{{ serverVersion }}</span>
       </div>

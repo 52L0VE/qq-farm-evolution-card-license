@@ -43,6 +43,14 @@ jobs:
         run: |
           git merge --no-edit -X ours upstream/main
 
+      - name: Reapply private UI branding
+        run: |
+          node scripts/keep-private-ui.js
+          if ! git diff --quiet -- web/src/components/Sidebar.vue; then
+            git add web/src/components/Sidebar.vue
+            git commit -m "chore: keep source link hidden after upstream sync"
+          fi
+
       - name: Audit card license after merge
         id: audit_post
         continue-on-error: true
