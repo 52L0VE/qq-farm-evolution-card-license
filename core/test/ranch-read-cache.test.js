@@ -71,6 +71,10 @@ function registerFixture(t, load) {
       getStatus: () => ({ connection: { connected: status.connected } }),
       isAccountRunning: () => status.running,
       getGamePanelReadScope: id => resolveScope(id),
+      getRanchFriend: (...args) => {
+        reads.push(args);
+        return load(...args);
+      },
       getRanchState: (...args) => {
         reads.push(args);
         return load(...args);
@@ -104,10 +108,30 @@ function registerFixture(t, load) {
     cancelAction: fn => { cancelAction = fn; },
     advance: ms => { time += ms; },
     state: (accountId = 'fixture-a', query) => call('GET /api/ranch/state', { accountId, query }),
+    friend: (accountId, query) => call('GET /api/ranch/friend', { accountId, query }),
     operate: (accountId, quoteId) => call('POST /api/ranch/operate', { accountId, body: { quoteId } }),
     cancel: (accountId, quoteId) => call('POST /api/ranch/cancel', { accountId, body: { quoteId } }),
   };
 }
+
+test('automatic detail lookup carries the exact friend ID and checks the account through completion', async t => {
+  const pending = deferred(), started = deferred();
+  const gid = '9007199254740999';
+  const f = registerFixture(t, (_account, _gid, lookup) => {
+    if (!lookup) return success;
+    started.resolve();
+    return pending.promise;
+  });
+  assert.equal((await f.friend('fixture-a', { gid })).status, 200);
+  const result = f.friend('fixture-a', { gid, lookup: '1' });
+  await started.promise;
+  f.status.authorized = false;
+  pending.resolve(success);
+  assert.equal((await result).status, 403);
+  assert.deepEqual(f.reads, [['fixture-a', gid, false], ['fixture-a', gid, true]]);
+  assert.equal((await f.friend('fixture-a', { gid, lookup: '1' })).status, 403);
+  assert.equal(f.reads.length, 2);
+});
 
 function expectFailure(response, cached, failure = ordinaryFailure, status = 502) {
   assert.deepEqual(response, { status, body: { ...failure, upstreamCached: cached } });
@@ -162,6 +186,24 @@ test('three ordinary failures share one read until the 60-second TTL permits rec
   assert.deepEqual(await f.state(), { status: 200, body: { ...success, upstreamCached: false } });
   assert.deepEqual(await f.state(), { status: 200, body: { ...success, upstreamCached: true } });
   assert.equal(f.reads.length, 2);
+});
+
+test('transient scene deferrals are never reused from the fragment cache', async t => {
+  // 农场到点收获/预算/场景占用都只在发送前本地拒绝，没有上游读——
+  // 面板 5s 重试若命中 60s 缓存会一直看到同一条错误，牧场页表现为不可用。
+  let upstream = { ok: false, code: 'RANCH_FARM_PRIORITY', error: '农场收获或好友抢收优先，请稍后重试',
+    failureStage: 'scene', failureKind: 'request', sceneRecoveryRequired: false };
+  const f = registerFixture(t, () => upstream);
+  expectFailure(await f.state(), false, upstream, 409);
+  expectFailure(await f.state(), false, upstream, 409);
+  assert.equal(f.reads.length, 2);
+  upstream = { ok: false, code: 'RANCH_BUDGET_BUSY', error: '本轮请求预算不足，已为农场与场景恢复保留额度', sceneRecoveryRequired: false };
+  expectFailure(await f.state(), false, upstream, 409);
+  assert.equal(f.reads.length, 3);
+  upstream = success;
+  assert.deepEqual(await f.state(), { status: 200, body: { ...success, upstreamCached: false } });
+  assert.deepEqual(await f.state(), { status: 200, body: { ...success, upstreamCached: true } });
+  assert.equal(f.reads.length, 4);
 });
 
 test('concurrent ordinary failures coalesce and later reads reuse the settled result', async t => {

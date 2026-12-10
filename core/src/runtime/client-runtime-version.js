@@ -9,8 +9,11 @@ function platformVersion(platform) {
 }
 function configuredClientVersion(platform, settings) {
   const value = settings?.clientVersion;
-  if (!validClientVersion(value) || (settings.platform && settings.platform !== platform)) return platformVersion(platform);
-  if (platform === 'wx' && value === VERIFIED_CLIENT_VERSION) return WECHAT_CLIENT_VERSION;
+  const baseline = platformVersion(platform);
+  if (!validClientVersion(value) || (settings.platform && settings.platform !== platform)) return baseline;
+  // Settings from an older installation can contain the pre-upgrade QQ build
+  // or the version displayed by the miniapp without its connection build date.
+  if (value === WECHAT_UI_VERSION || compareClientVersions(value, baseline) < 0) return baseline;
   return value;
 }
 function isVersionKickout(code, reason) {

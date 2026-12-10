@@ -235,6 +235,7 @@ function createDataProvider(deps) {
         useItem: (ref, itemId, count, uid) => callWorkerApi(resolveAccountId(ref), 'useItem', itemId, count, uid),
         // 面板手动出售（对象载荷 {items, prices, quoteFingerprint, explicitBatch}）
         // 走唯一写守护；旧数组载荷继续原样透传。
+        reviewBagSale: (ref, request) => callWorkerApi(resolveAccountId(ref), 'reviewBagSale', request),
         sellItems: (ref, items) => {
             if (items && !Array.isArray(items) && typeof items === 'object') {
                 return callWorkerApi(resolveAccountId(ref), 'sellItems', items);
@@ -259,8 +260,10 @@ function createDataProvider(deps) {
         buyMysteryShopGoods: (ref, npcId) => callWorkerApi(resolveAccountId(ref), 'buyMysteryShopGoods', npcId),
         abandonMysteryShop: (ref) => callWorkerApi(resolveAccountId(ref), 'abandonMysteryShop'),
 
-        getRanchFriend: (ref, host) => callWorkerApi(resolveAccountId(ref), 'getRanchFriend', host, { _timeoutMs: 25000 }),
+        getRanchFriends: ref => callWorkerApi(resolveAccountId(ref), 'getRanchFriends', { _timeoutMs: 60000 }),
+        getRanchFriend: (ref, host, lookup = false) => callWorkerApi(resolveAccountId(ref), 'getRanchFriend', host, lookup, { _timeoutMs: 25000 }),
         getRanchCleanOperation: (ref, id) => callWorkerApi(resolveAccountId(ref), 'getRanchCleanOperation', id),
+        getRanchOperation: (ref, id) => callWorkerApi(resolveAccountId(ref), 'getRanchOperation', id),
         reportRanchFriendPanel: ref => callWorkerApi(resolveAccountId(ref), 'reportRanchFriendPanel', { _timeoutMs: 25000 }),
         getRanchState: (ref, view, shopId) => callWorkerApi(resolveAccountId(ref), 'getRanchState', view, shopId, { _timeoutMs: 25000 }),
         getRanchAutomation: ref => callWorkerApi(resolveAccountId(ref), 'getRanchAutomation'),
@@ -332,6 +335,7 @@ function createDataProvider(deps) {
                 bagSeedPriority: s.bagSeedPriority,
                 bagSeedKnownIds: s.bagSeedKnownIds,
                 bagSeedSkip: s.bagSeedSkip,
+                shopWhenBagSeedsSkipped: s.shopWhenBagSeedsSkipped,
                 bagSeedFallbackStrategy: s.bagSeedFallbackStrategy,
             };
             store.applyConfigSnapshot(patch, { accountId: id });
@@ -362,6 +366,7 @@ function createDataProvider(deps) {
                 autoAcceptFriendMinLevel: store.getAutoAcceptFriendMinLevel(id),
                 bagSeedPriority: store.getBagSeedPriority(id),
                 bagSeedSkip: store.getBagSeedSkip(id),
+                shopWhenBagSeedsSkipped: store.getShopWhenBagSeedsSkipped(id),
                 bagSeedFallbackStrategy: store.getBagSeedFallbackStrategy(id),
                 configRevision: rev
             };
@@ -572,6 +577,7 @@ function createDataProvider(deps) {
             const account = findAccount(id || ref);
             if (!account) return false;
             invalidateConnectionRecovery(id);
+            if (account.loginType === 'mengka_nt') store.addOrUpdateAccount({ id: account.id, autoLogin: false });
             const result = id ? stopWorker(id) : null;
             return result && typeof result.then === 'function' ? result.then(() => true) : true;
         },

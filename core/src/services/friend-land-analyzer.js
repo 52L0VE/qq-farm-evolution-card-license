@@ -14,7 +14,6 @@ if (globalThis.process?.env?.FARM_SESSION_BUSINESS === '1') {
   // eslint-disable-next-line no-func-assign -- Preserve the hoisted function and its existing recursive callers.
   getFriendLandsDetail = require('./business-state').wrapBusinessFunction('services/friend-land-analyzer.js:getFriendLandsDetail', getFriendLandsDetail);
 }
-const Long = require('long');
 const { PlantPhase, PHASE_NAMES } = require('../config/config');
 const {
   getPlantName,
@@ -40,6 +39,7 @@ const {
 const { getUserState } = require('../utils/network');
 const {
   getPlantBlacklist,
+  getStealDelaySeconds,
   getFriendBlacklist,
   readFriendDogInfoCache,
   writeFriendDogInfoCache,
@@ -58,6 +58,7 @@ const {
   getQixiDewStatus,
 } = require('./farm-land-analyzer');
 const { inspectFriendLands, getFriendRipeSnapshot } = require('./fertilizer-watch');
+const { alreadyHarvested } = require('./friend-harvest-evidence');
 
 const GOLDEN_BUG_ITEM_ID = 301101;
 const GOLDEN_BUG_SOCIAL_TYPE = 2;
@@ -70,6 +71,8 @@ const GOLDEN_BUG_SOCIAL_TYPE = 2;
  */
 function analyzeFriendLands(lands, myGid, friendName = '', options = {}) {
   const { plantBlacklist = null } = options;
+  const delay = options.automaticSteal ? getStealDelaySeconds(options.accountId) : 0;
+  const serverNow = delay ? getServerTimeSec() : 0;
   const result = {
     stealable: [],
     stealableInfo: [],
@@ -116,7 +119,7 @@ function analyzeFriendLands(lands, myGid, friendName = '', options = {}) {
 
     // Mature & stealable
     if (phase === PlantPhase.MATURE) {
-      if (plant.stealable) {
+      if (plant.stealable && !alreadyHarvested(plant, myGid, options.hostGid, landId)) {
         const plantId = canonicalPlantId;
         const plantName = getKnownPlantName(plantId)
           || String(plant.name || '').trim()
@@ -130,6 +133,16 @@ function analyzeFriendLands(lands, myGid, friendName = '', options = {}) {
         // Respect plant blacklist
         if (plantBlacklist && seedId > 0 && plantBlacklist.includes(seedId)) continue;
 
+        if (delay > 0) {
+          const matureAt = toTimeSec(currentPhase.begin_time);
+          if (!(matureAt > 0)) continue;
+          const remaining = matureAt + delay - serverNow;
+          if (remaining > 0) {
+            const due = Date.now() + remaining * 1000;
+            result.nextStealAt = Math.min(result.nextStealAt ?? due, due);
+            continue;
+          }
+        }
         result.stealable.push(landId);
         result.stealableInfo.push({ landId, plantId, name: plantName });
       }
@@ -309,6 +322,9 @@ function mergeRipeSnapshotsIntoFriends(friends) {
   const now = Date.now();
   return (Array.isArray(friends) ? friends : []).map(friend => {
     const merged = mergeRipeSnapshotIntoFriend(friend);
+    const times = activity.getFriendTimes(merged.gid);
+    merged.lastLoginAt = Math.max(merged.lastLoginAt || 0, times.lastLoginAt || 0) || null;
+    merged.lastSeenAt = Math.max(merged.lastSeenAt || 0, times.lastSeenAt || 0) || null;
     // 好友在场/活跃证据（at_home 实时信号 + 六路活跃表）顺手带给面板
     try {
       const evidence = activity.getFriendActivity(merged.gid, now);
@@ -316,6 +332,7 @@ function mergeRipeSnapshotsIntoFriends(friends) {
         merged.activeAt = evidence.at;
         merged.activeSource = evidence.source;
         merged.online = evidence.online;
+        merged.onlineAt = evidence.onlineAt;
       }
       else {
         merged.online = false;
@@ -372,14 +389,6 @@ async function getFriendsList(forceRefresh = false, { throwOnError = false } = {
   }
 }
 
-function normalizeLastLoginAt(value, now) {
-  const timestamp = Long.isLong(value) ? value.toNumber() : value;
-  if (!Number.isSafeInteger(timestamp) || timestamp < 1_000_000_000) return null;
-  // Ignore implausibly short epoch values rather than treating them as old logins.
-  const at = timestamp < 100_000_000_000 ? timestamp * 1000 : timestamp;
-  return at <= now ? at : null;
-}
-
 /** 实际读取好友列表；只有代次未变时才回填缓存（失败不缓存，无自动重试）。 */
 async function fetchFriendsListOnce(forceRefresh) {
   const generation = friendsListGeneration;
@@ -408,18 +417,16 @@ async function fetchFriendsListOnce(forceRefresh) {
       const gid = toNum(friend.gid);
       const cachedDog = dogInfoCache && dogInfoCache[gid] ? dogInfoCache[gid] : null;
       const ranch = friend.big_farm_status;
+      const lastLoginAt = require('./friend-activity').noteRosterLogin(gid, friend.last_login, now);
       return {
         gid,
         name: friend.remark || friend.name || `GID:${gid}`,
         avatarUrl: String(friend.avatar_url || '').trim(),
         level: toNum(friend.level),
         gold: toNum(friend.gold),
-        lastLoginAt: normalizeLastLoginAt(friend.last_login, now),
+        lastLoginAt,
         ...(ranch && {
-          ranchSummary: {
-            canSteal: Object.hasOwn(ranch, 'can_steal') ? ranch.can_steal === true : null,
-            canHelp: Object.hasOwn(ranch, 'can_help') ? ranch.can_help === true : null,
-          },
+          ranchSummary: require('./ranch-patrol').ranchSummary(ranch),
         }),
         dogId: cachedDog ? cachedDog.dogId : 0,
         dogName: cachedDog ? cachedDog.dogName : '',
@@ -541,7 +548,7 @@ async function fetchFriendsDogInfo() {
 
   return {
     ok: true,
-    friends,
+    friends: mergeRipeSnapshotsIntoFriends(friends),
     failCount,
     blacklistCount,
     guardDogCount,
@@ -560,7 +567,7 @@ async function getFriendLandsDetail(gid) {
     inspectFriendLands(gid, '', lands);
     const userState = getUserState();
     const plantBlacklist = getPlantBlacklist(userState.accountId);
-    const analysis = analyzeFriendLands(lands, userState.gid, '', { plantBlacklist });
+    const analysis = analyzeFriendLands(lands, userState.gid, '', { plantBlacklist, hostGid: gid });
     await leaveFriendFarm(gid);
 
     const detailLands = [];
@@ -675,7 +682,7 @@ async function getFriendLandsDetail(gid) {
       // Determine status
       let status = 'growing';
       if (phase === PlantPhase.MATURE) {
-        status = targetPlant.stealable ? 'stealable' : 'harvested';
+        status = targetPlant.stealable && !alreadyHarvested(targetPlant, userState.gid, gid, masterLandId || landId) ? 'stealable' : 'harvested';
       } else if (phase === PlantPhase.DEAD) {
         status = 'dead';
       }
