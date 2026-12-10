@@ -281,7 +281,7 @@ test('equivalent official Git URLs install, while mirrors and archives only read
     const result = await checkRelease();
     assert.equal(updater.publicState({ root, state: result }).updateAvailable, false);
     assert.equal(result.latestVersion, '2.3.66');
-    const ssh = require('node:url').format({ protocol: 'ssh:', slashes: true, hostname: 'github.com', port: 22, auth: 'git', pathname: '/xb-fishing/QQ-FARM-EVOLUTION.git/' });
+    const ssh = require('node:url').format({ protocol: 'ssh:', slashes: true, hostname: 'github.com', port: 22, auth: 'git', pathname: '/qq805141715/QQ-FARM-EVOLUTION-CARD-LICENSE.git/' });
     cp.execFileSync('git', ['remote', 'add', 'origin', ssh], { cwd: root });
     updater.assertTrustedOrigin(root);
     cp.execFileSync('git', ['remote', 'set-url', 'origin', '../mirror.git'], { cwd: root });

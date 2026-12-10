@@ -7,7 +7,8 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const cp = require('node:child_process');
 const { format: formatUrl } = require('node:url');
-const OFFICIAL_PROJECT = 'Xb-Fishing/qq-farm-evolution';
+// 授权版只认自己的发布仓库，避免面板提示与发布页把用户带回上游源码。
+const OFFICIAL_PROJECT = 'qq805141715/qq-farm-evolution-card-license';
 const { getDataDir } = require('../config/runtime-paths');
 const pub = require('./evolution-publish');
 const { resolveKnowledgeDir } = require('./evolution-knowledge');
@@ -50,13 +51,17 @@ function release(dataDir, runId) {
     fs.unlinkSync(path.join(lock, 'owner.json')); fs.rmdirSync(lock);
 }
 function assertTrustedOrigin(root) {
-    const origin = cp.execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    if (!['git@github.com:qq805141715/qq-farm-evolution-card-license.git',
-        'https://github.com/qq805141715/qq-farm-evolution-card-license.git',
-        'https://github.com/qq805141715/qq-farm-evolution-card-license',
-        // On servers without outbound GitHub access, origin is rewritten to this
-        // local bare mirror of the same repository. It stays the owner's source.
-        '/opt/qq-farm-evolution-origin.git'].includes(origin)) throw new Error('untrusted_update_source');
+    let origin;
+    try { origin = cp.execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+    catch { throw new Error('no_git_update_source'); }
+    // Compare the effective fetch URL after Git's insteadOf rules. Only our own
+    // host/repository may supply an install, including SSH URL syntax variants.
+    const match = /^(?:https:\/\/github\.com(?::443)?\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9-]+\/[a-z0-9-]+?)(?:\.git)?\/?$/i.exec(origin);
+    if (match?.[1].toLowerCase() === OFFICIAL_PROJECT.toLowerCase()) return;
+    // On servers without outbound GitHub access, origin is rewritten to this
+    // local bare mirror of the same repository. It stays the owner's source.
+    if (origin === '/opt/qq-farm-evolution-origin.git') return;
+    throw new Error('untrusted_update_source');
 }
 function busyEvolution(dataDir, sourceCommit = '') {
     try { const s = read(path.join(dataDir, 'activity-evolve-state.json'));

@@ -350,7 +350,7 @@ function registerAdminAccountRoutes({
         }
       }
 
-      const bridgeResponse = state => ({ source: 'mengka_nt', state, startPolicy: 'new_accounts_only' });
+      const bridgeResponse = state => ({ source: 'mengka_nt', state, startPolicy: 'new_or_confirmed_offline' });
       if (bridgeAccount?.existing && bridgeAccount.existing.code === body.code
           && bridgeAccount.existing.name === body.name) {
         return res.json({ ok: true, data: accountView(req), startup: { queued: false, autoRefreshEnabled: false },

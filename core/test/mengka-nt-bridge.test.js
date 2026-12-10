@@ -26,6 +26,7 @@ async function fixture(t, options = {}) {
   const starts = [];
   const restarts = [];
   const writes = [];
+  const saveOptions = [];
   const user = { username: 'fixture-owner', role: 'user', accountLimit: options.limit || 2 };
   const sessions = new Map();
   const app = express();
