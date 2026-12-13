@@ -236,7 +236,7 @@ function handleLogoFileChange(event: Event) {
             v-model="localSystemConfig.clientVersion"
             label="客户端版本"
             type="text"
-            placeholder="1.18.0.6_20261201"
+            :placeholder="gameClientReference.version"
             class="col-span-2"
           />
           <div class="flex flex-col gap-1.5">

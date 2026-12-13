@@ -44,15 +44,6 @@ jobs:
         run: |
           git merge --no-edit -X ours upstream/main
 
-      - name: Reapply private UI branding and root version
-        run: |
-          node scripts/keep-private-ui.js
-          node -e "const fs=require('fs');const v=JSON.parse(fs.readFileSync('core/package.json','utf8')).version;const f='package.json';const t=fs.readFileSync(f,'utf8');const n=t.replace(/\"version\":\s*\"[^\"]+\"/,'\"version\": \"'+v+'\"');if(n!==t)fs.writeFileSync(f,n)"
-          if ! git diff --quiet -- web/src/components/Sidebar.vue package.json; then
-            git add web/src/components/Sidebar.vue package.json
-            git commit -m "chore: keep source link hidden and root version aligned after upstream sync"
-          fi
-
       - name: Fail if merge dropped an upstream declaration
         run: |
           # -X ours keeps our side of a conflict, which can silently delete a
