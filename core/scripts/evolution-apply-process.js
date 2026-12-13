@@ -636,7 +636,12 @@ async function main() {
     if (programUpdateId) {
       rollbackContext = JSON.parse(JSON.stringify(botContext));
       rollbackContext.cwd = fs.realpathSync(rollbackContext.cwd);
-      rollbackContext.argv[1] = fs.realpathSync(path.resolve(rollbackContext.cwd, rollbackContext.argv[1]));
+      // node accepts flags before the entry (e.g. `node --env-file=.env core/client.js`);
+      // argv[1] is not necessarily the script. Resolve the same "first non-flag
+      // argument" that mapBotContextToTarget uses for the target side.
+      const rollbackEntryIndex = rollbackContext.argv.findIndex((item, index) => index > 0 && !String(item).startsWith('-'));
+      if (rollbackEntryIndex < 0) throw new Error('rollback_argv_unmappable');
+      rollbackContext.argv[rollbackEntryIndex] = fs.realpathSync(path.resolve(rollbackContext.cwd, rollbackContext.argv[rollbackEntryIndex]));
       rollbackContext.env = require('../src/services/program-update-overlay').pinEnvironment(rollbackContext.env, updateState.overlay, false);
       oldCommit = git(['rev-parse', 'HEAD'], updateState.root || REPO_ROOT);
       oldFingerprint = require('../src/services/evolution-validation').logicSnapshot(updateState.root || REPO_ROOT).fingerprint;
