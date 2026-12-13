@@ -73,14 +73,16 @@ function bindWxRestartIpc(child, expected, { provider, isCurrent, onDeferred }) 
 
 // The detached update worker owns no accounts. It relays just this transaction,
 // with separate request IDs on each IPC hop. No handoff data enters update JSON.
-function relayWxRestartIpc(helper, expected, parent = process) {
-  const send = (action, nonce, extra) => requestParent(parent, {
+// Preparing can take one Code request per online WeChat account, so the relay to
+// the manager must not keep the old 35s default used by quick validation.
+function relayWxRestartIpc(helper, expected, parent = process, prepareTimeoutMs = 20 * 60 * 1000) {
+  const send = (action, nonce, extra, timeoutMs) => requestParent(parent, {
     ...expected, type: 'wx_restart_request', action, nonce, requestId: randomUUID(), ...extra,
-  });
+  }, timeoutMs);
   return bindWxRestartIpc(helper, expected, {
     isCurrent: () => parent.connected === true,
     provider: {
-      prepareWxRestart: ({ nonce }) => send('prepare', nonce),
+      prepareWxRestart: ({ nonce }) => send('prepare', nonce, undefined, prepareTimeoutMs),
       validateWxRestart: async handoff => (await send('validate', handoff.nonce, { handoff })).ok,
       cancelWxRestart: ({ nonce }) => {
         if (parent.connected) parent.send({ ...expected, type: 'wx_restart_cancel', nonce }, () => {});
