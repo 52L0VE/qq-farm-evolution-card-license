@@ -133,7 +133,7 @@ test('background install relays prepare and validate through two processes witho
   const git = (...args) => cp.execFileSync('git', args, { cwd: root, stdio: 'ignore' });
   git('init', '-q');
   git('-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '--allow-empty', '-qm', 'initial');
-  const origin = require('node:url').format({ protocol: 'https:', hostname: 'github.com', pathname: '/Xb-Fishing/qq-farm-evolution.git' });
+  const origin = require('node:url').format({ protocol: 'https:', hostname: 'github.com', pathname: '/qq805141715/qq-farm-evolution-card-license.git' });
   git('remote', 'add', 'origin', origin);
   const updater = require('../src/services/program-update');
   updater.put(path.join(dataDir, 'private-config.json'), { evolutionKnowledgeDir: path.join(dir, 'artifacts') });

@@ -51,8 +51,12 @@ function assertTrustedOrigin(root) {
     catch { throw new Error('no_git_update_source'); }
     // Compare the effective fetch URL after Git's insteadOf rules. Only the
     // official host/repository may supply an install, including SSH URL syntax.
-    const match = /^(?:https:\/\/github\.com(?::443)?\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9-]+\/[a-z0-9-]+)(?:\.git)?\/?$/i.exec(origin);
-    if (match?.[1].toLowerCase() !== OFFICIAL_PROJECT.toLowerCase()) throw new Error('untrusted_update_source');
+    const match = /^(?:https:\/\/github\.com(?::443)?\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9-]+\/[a-z0-9-]+?)(?:\.git)?\/?$/i.exec(origin);
+    if (match?.[1].toLowerCase() === OFFICIAL_PROJECT.toLowerCase()) return;
+    // On servers without outbound GitHub access, origin is rewritten to this
+    // local bare mirror of the same repository. It stays the owner's source.
+    if (origin === '/opt/qq-farm-evolution-origin.git') return;
+    throw new Error('untrusted_update_source');
 }
 function busyEvolution(dataDir, sourceCommit = '') {
     try { const s = read(path.join(dataDir, 'activity-evolve-state.json'));
