@@ -73,8 +73,13 @@ async function legacyHasNoLiveWx({ dataDir, adminPort, fetchImpl = fetch, preser
 
 async function prepareUpdatePreflight({ processRef = process, targetCommit, oldPid, oldStartTicks,
   dataDir, adminPort, timeoutMs }) {
-  const readyTimeoutMs = sessionReadyTimeoutMs(require('../runtime/session-update').accountsAt(dataDir)
-    .filter(account => account.autoLogin !== false).length);
+  const accounts = require('../runtime/session-update').accountsAt(dataDir);
+  const readyTimeoutMs = sessionReadyTimeoutMs(accounts.filter(account => account.autoLogin !== false).length);
+  // Every online WeChat account is handed a fresh Code before the restart. A
+  // single Code request may take up to 110s, and accounts are prepared one by
+  // one, so the old fixed 35s could only ever cover the single-account case.
+  const wxPrepareCount = accounts.filter(account => account.platform === 'wx' && account.autoLogin !== false).length;
+  const prepareTimeoutMs = timeoutMs ?? Math.max(120_000, wxPrepareCount * 115_000);
   if (!processRef.connected || typeof processRef.send !== 'function') {
     let canCreateHosts = fs.existsSync(path.join(dataDir, 'persistent-sessions'));
     try {
@@ -102,7 +107,7 @@ async function prepareUpdatePreflight({ processRef = process, targetCommit, oldP
   const request = action => ({ type: 'wx_restart_request', action, nonce, targetCommit, oldPid, oldStartTicks,
     requestId: crypto.randomUUID() });
   try {
-  const prepared = await requestParent(processRef, request('prepare'), timeoutMs);
+  const prepared = await requestParent(processRef, request('prepare'), prepareTimeoutMs);
   const handoff = prepared.handoff;
   const now = Date.now();
   if (!handoff || handoff.version !== 1 || handoff.nonce !== nonce || handoff.targetCommit !== targetCommit
