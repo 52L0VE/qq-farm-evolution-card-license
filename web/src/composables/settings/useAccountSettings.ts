@@ -47,9 +47,33 @@ export function useAccountSettings(showAlert: (message: string, type?: AlertType
       return '已超过配额，无法添加账号'
     return ''
   })
+  const stoppedAccounts = computed(() => accounts.value.filter(acc => acc.running === false && !acc.connected && !acc.recovery))
+  const clearTargets = ref<string[]>([])
+  const stoppedAccountsCount = computed(() => showClearStoppedConfirm.value ? clearTargets.value.length : stoppedAccounts.value.length)
+  let cleanupGeneration = 0
+  let disposed = false
 
-  const stoppedAccounts = computed(() => accounts.value.filter((acc: any) => !acc.running))
-  const stoppedAccountsCount = computed(() => stoppedAccounts.value.length)
+  function cancelCleanup() {
+    cleanupGeneration++
+    clearTargets.value = []
+    showClearStoppedConfirm.value = false
+  }
+
+  watch([currentAccountId, userIsAdmin, () => userStore.username], cancelCleanup, { flush: 'sync' })
+  watch(showClearStoppedConfirm, (shown) => {
+    if (!shown && !clearStoppedLoading.value)
+      clearTargets.value = []
+  }, { flush: 'sync' })
+  watch(stoppedAccounts, (stopped) => {
+    if (clearTargets.value.length) {
+      const eligible = new Set(stopped.map(acc => String(acc.id)))
+      clearTargets.value = clearTargets.value.filter(id => eligible.has(id))
+    }
+  }, { flush: 'sync' })
+  onScopeDispose(() => {
+    disposed = true
+    cancelCleanup()
+  })
   const currentAccountName = computed(() => {
     const acc = accounts.value.find((item: any) => item.id === currentAccountId.value)
     return acc ? (acc.name || acc.nick || acc.id) : null
