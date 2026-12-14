@@ -2084,6 +2084,7 @@ function addOrUpdateAccount(account, options = {}) {
             loginBuffer: account.loginBuffer ? String(account.loginBuffer) : '',
             refreshtoken: account.refreshtoken ? String(account.refreshtoken) : '',
             accesstoken: account.accesstoken ? String(account.accesstoken) : '',
+            wxProvider: account.wxProvider ? String(account.wxProvider) : '',
             wxCredentialExpiresAt: Math.max(0, Number(account.wxCredentialExpiresAt) || 0),
             wxCredentialExpiresIn: Math.max(0, Number(account.wxCredentialExpiresIn) || 0),
             wxRefreshTokenObservedAt: Math.max(0, Number(account.wxRefreshTokenObservedAt) || 0),

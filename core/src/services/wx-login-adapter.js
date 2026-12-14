@@ -168,6 +168,7 @@ function buildPendingWxInfo(matched) {
         loginBuffer: String(entry.loginBuffer || ''),
         refreshtoken: entry.refreshtoken || '',
         accesstoken: entry.accesstoken || '',
+        provider: entry.provider || 'appstore',
         wxCredentialExpiresAt: Number(entry.credentialExpiresAt) || 0,
         wxCredentialExpiresIn: Number(entry.credentialExpiresIn) || 0,
         wxRefreshTokenObservedAt: Number(entry.refreshTokenObservedAt) || 0,
@@ -342,6 +343,8 @@ async function checkSession(sessionId, entry) {
                         entry.confirmPromise = (async () => {
                             const { openid } = await wxLogin.confirm(entry.session);
                             entry.openid = openid;
+                            entry.provider = entry.session.provider || 'appstore';
+                            entry.nickname = entry.session.nickname || '';
                             entry.loginBuffer = entry.session.loginBuffer;
                             entry.refreshtoken = entry.session.refreshtoken || '';
                             entry.accesstoken = entry.session.accesstoken || '';
@@ -352,7 +355,7 @@ async function checkSession(sessionId, entry) {
                             // 拉取应用宝用户信息（真实昵称 + 头像 URL），失败不阻断登录
                             try {
                                 const info = await wxLogin.fetchUserInfo(entry.session);
-                                entry.nickname = pickUserInfoValue(info, ['nick_name']) || '';
+                                entry.nickname = pickUserInfoValue(info, ['nick_name']) || entry.nickname || '';
                                 entry.avatar = pickUserInfoValue(info, ['head_img_url', 'head_url', 'headimgurl', 'avatar']) || '';
                             }
                             catch (error) {
@@ -471,7 +474,7 @@ async function issueFarmCode(openid, options = {}) {
             if (refreshtoken && shouldRefreshWxCredentialForCodeError(msg)) {
                 try {
                     // refresh 请求使用显式的 openid/access/refresh Cookie，不依赖进程内 OAuth 会话。
-                    const refreshed = await wxLogin.refreshLoginBuffer({ openid: String(openid), refreshtoken, accesstoken, cookies: new Map() }, {
+                    const refreshed = await wxLogin.refreshLoginBuffer({ openid: String(openid), refreshtoken, accesstoken, cookies: new Map(), provider: account?.wxProvider || sessionEntry?.provider || 'appstore' }, {
                         shouldContinue: supersededByGuard,
                         onCredentialsRefreshed: async (checkpoint) => {
                             const credentialCurrent = typeof options.credentialGuard === 'function'
@@ -676,6 +679,7 @@ async function keepWxCredentialAlive(acc, { shouldStart } = {}) {
                 refreshtoken: String(latestAccount.refreshtoken),
                 accesstoken: String(latestAccount.accesstoken || ''),
                 cookies: new Map(),
+                provider: latestAccount.wxProvider || 'appstore',
             }, {
                 shouldContinue: isActive,
                 onCredentialsRefreshed: async (checkpoint) => {
