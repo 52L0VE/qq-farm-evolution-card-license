@@ -6,6 +6,7 @@ const { strictServerBusinessError } = require('./operation-error-meta');
 const { smartPlan } = require('./pet-travel-planner');
 const { labels, reconcile, initialStock, stock } = require('./pet-travel-receipts');
 const progress = require('./pet-travel-progress');
+const { rememberReply, restoreEvents } = require('./pet-travel-events');
 const model = require('./pet-travel-model');
 
 const cards = require('./pet-travel-cards');
@@ -25,27 +26,6 @@ const hasAutomation = p => access.active(p) || p.smart || p.autoClaim || p.autoD
 const needsTravel = r => hasAutomation(r.policy) || r.sentInvite?.pending || cardLedger.hasPending(r)
   || Object.keys(r.holds).some(key => !progress.isReward(key));
 
-// Reconcile the local append separately, also on a worker's first tick with
-// travel disabled. The commercial journal already committed the reward.
-function restoreEvents(ctx) {
-  const { record } = ctx;
-  if (!record.pendingEvents) return;
-  if (!Array.isArray(record.pendingEvents)) {
-    delete record.pendingEvents;
-    return;
-  }
-  if (!record.pendingEvents.length) return;
-  const { validActionReceipt } = require('./daily-events');
-  const { restoreActivityEvent } = require('./automation-observability');
-  const remaining = record.pendingEvents.slice(-200).filter(receipt => {
-    if (!validActionReceipt(receipt) || !['travel_album', 'travel_pass'].includes(receipt.action)) return false;
-    try { return !restoreActivityEvent(receipt); } catch { return true; }
-  });
-  if (remaining.length === record.pendingEvents.length) return;
-  if (remaining.length) record.pendingEvents = remaining;
-  else delete record.pendingEvents;
-  try { ctx.save(); } catch { /* The old journal can safely retry the same IDs. */ }
-}
 const schema = {
   bindConnection: true,
   initial: () => ({ policy: { ...defaultPolicy }, seq: 0, lastDog: 0, initialChecked: false, holds: {}, blocked: {},
@@ -165,6 +145,10 @@ function configure(ctx, request) {
     && request.acceptGold !== true) throw new Error('开启托管前请确认每日金币补给上限');
   access.authorize(record.policy, input, request);
   const policy = Object.fromEntries(Object.keys(defaultPolicy).map(key => [key, input[key] ?? defaultPolicy[key]]));
+  for (const key of access.lists) {
+    if (input[key] !== undefined || record.policy[key] !== undefined)
+      policy[key] = input[key] === undefined ? record.policy[key] : input[key];
+  }
   policy.autoRewards = input.autoRewards === true;
   if (policy.smart) Object.assign(policy, { autoClaim: true, autoDepart: true });
   delete record.inviteAfter;
@@ -370,6 +354,7 @@ function createPetTravel(deps = {}) {
       const message = pending ? `正在核对${labels[key]}，不会重复提交` : record.recent.message;
       return { ...payload(), attempted: true, pending, message };
     }
+    if (key === 'start' || key === 'initial') rememberReply(ctx, plan.hold, reply);
     if (key === 'buy') require('./warehouse').invalidatePanelBagCache?.();
     // Keep explicit credit even if the independent read fails.
     if (reply) reconcile(ctx, state, { key, reply });

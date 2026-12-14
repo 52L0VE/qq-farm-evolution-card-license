@@ -32,8 +32,14 @@ function fixture() {
       state.sends.push({ method, body: Buffer.from(body) });
       if (['GetMallListBySlotType', 'ShopInfo', 'Bag'].includes(method)) { if (state.readGate) await state.readGate; if (state.readError) throw state.readError; }
       const encode = (type, object) => ({ body: type.encode(type.create(object)).finish() });
-      if (method === 'GetMallListBySlotType') return encode(types.GetMallListBySlotTypeResponse, { goods_list: (state.list || [state.goods]).map(goods => types.MallGoods.encode(types.MallGoods.create(goods)).finish()) });
+      if (method === 'GetMallListBySlotType') {
+        const query = types.GetMallListBySlotTypeRequest.decode(body);
+        if (query.slot_type === 5 && state.featuredError) throw state.featuredError;
+        const goods = query.slot_type === 5 ? state.featured || [] : state.list || [state.goods];
+        return encode(types.GetMallListBySlotTypeResponse, { goods_list: goods.map(item => types.MallGoods.encode(types.MallGoods.create(item)).finish()) });
+      }
       if (method === 'ShopInfo') return encode(types.ShopInfoReply, { goods_list: [state.shopGoods] });
+      if (method === 'Bag' && state.bagFailure) throw state.bagFailure;
       if (method === 'Bag') return encode(types.BagReply, { item_bag: { items: state.bag } });
       if (state.writeGate) await state.writeGate;
       if (state.error) throw state.error;
@@ -171,7 +177,7 @@ test('default panel readers coalesce/cool down reads and invalidate across owner
   const f = fixture();
   await Promise.all([f.mall.getMallCatalogForPanel(), f.mall.getMallCatalogForPanel()]);
   await f.mall.getMallCatalogForPanel();
-  assert.equal(f.state.sends.filter(row => row.method === 'GetMallListBySlotType').length, 1);
+  assert.deepEqual(f.state.sends.map(row => proto.types.GetMallListBySlotTypeRequest.decode(row.body).slot_type), [1, 5]);
   await Promise.all([f.mall.getRegularShopForPanel(2), f.mall.getRegularShopForPanel(2)]);
   assert.equal(f.state.sends.filter(row => row.method === 'ShopInfo').length, 1);
   await f.farm.buyGoods('7', '1', '5'); await f.mall.getRegularShopForPanel(2);
@@ -181,7 +187,7 @@ test('default panel readers coalesce/cool down reads and invalidate across owner
   await assert.rejects(failed.mall.getMallCatalogForPanel(), /冷却/);
   assert.equal(failed.state.sends.length, 1);
   failed.state.readError = null; failed.state.epoch++;
-  await failed.mall.getMallCatalogForPanel(); assert.equal(failed.state.sends.length, 2);
+  await failed.mall.getMallCatalogForPanel(); assert.equal(failed.state.sends.length, 3);
 });
 test('a read finishing after connection replacement cannot overwrite the new cached catalog', async () => {
   const f = fixture(); let resolve;
@@ -476,4 +482,90 @@ test('missing daily offers do not close the day for later confirmed gifts', asyn
     assert.equal(f.mall.getFreeGiftDailyState().doneToday, true);
     assert.equal(f.writes().length, 1);
   }
+});
+
+test('featured 1047 checks gold beans and deduplicates the quantity order', async () => {
+  const f = fixture();
+  const { decorateMallEntry } = require('../src/controllers/admin-mall-routes');
+  f.state.goods = { goods_id: 1047, enabled: true, price: itemBytes(1005, 300),
+    limit: Buffer.from([8, 2, 24, 50]), is_limited: true, item_ids: [itemBytes(101619, 1)] };
+  f.state.list = [];
+  f.state.featured = [f.state.goods];
+  f.state.wallet.goldBean = 0;
+  f.state.bag = [{ id: 1005, count: 900 }];
+  const catalog = await f.mall.getMallCatalogForPanel();
+  assert.deepEqual(catalog.rpcSlotsRead, [1, 5]);
+  const row = catalog.zones.featured[0];
+  assert.equal(row.goodsId, 1047);
+  assert.equal(catalog.goldBean, '900');
+  assert.equal(f.state.wallet.goldBean, 0, 'display correction does not create earnings');
+  assert.equal(row.zone, 'featured');
+  const panel = goldBean => decorateMallEntry(row, { status: { goldBean } });
+  assert.equal(panel(299).canBuy, false);
+  assert.equal(panel(catalog.goldBean).canBuy, true);
+  assert.equal(panel(300).canBuy, true);
+  const req = f.mallRequest();
+  await f.manual.guardedMallPurchase(req);
+  await f.manual.guardedMallPurchase(req);
+  assert.equal(f.writes().length, 1);
+  const order = proto.types.PurchaseRequest.decode(f.writes()[0].body);
+  const requests = f.state.sends.filter(row => row.method === 'GetMallListBySlotType')
+    .map(row => proto.types.GetMallListBySlotTypeRequest.decode(row.body));
+  assert.deepEqual(requests.map(r => r.slot_type), [1, 5, 5, 5]);
+  assert.ok(requests.slice(1).every(r => r.is_manual_open && r.global_scene_id === 1));
+  assert.equal(String(order.goods_id), '1047');
+  assert.equal(String(order.count), '2');
+});
+
+test('no invented featured inventory on failure, no purchase after withdrawal or price change', async () => {
+  const f = fixture();
+  f.state.featuredError = new Error('unavailable');
+  const panel = await f.mall.getMallCatalogForPanel();
+  assert.equal(panel.featuredUnavailable, true);
+  assert.equal(panel.zones.packages.length, 1);
+  assert.equal(panel.zones.featured.length, 0);
+  delete f.state.featuredError;
+  f.state.goods = { goods_id: 1047, price: itemBytes(1005, 300), item_ids: [itemBytes(101619, 1)],
+    limit: Buffer.from([8, 2, 24, 50]), is_limited: true };
+  const request = f.mallRequest();
+  await assert.rejects(f.manual.guardedMallPurchase({ ...request, slot: 1 }), /商品已变化/);
+  f.state.featured = [{ ...f.state.goods, price: itemBytes(1005, 350) }];
+  await assert.rejects(f.manual.guardedMallPurchase(request), /重新确认/);
+  assert.equal(f.writes().length, 0);
+});
+
+test('bean checkout rereads inventory and blocks stale, missing and ambiguous balances', async () => {
+  const f = fixture();
+  f.state.goods = { goods_id: 1047, enabled: true, price: itemBytes(1005, 300),
+    limit: Buffer.from([8, 2, 24, 50]), is_limited: true, item_ids: [itemBytes(101619, 1)] };
+  f.state.list = [];
+  f.state.featured = [f.state.goods];
+  f.state.bag = [{ id: 1005, count: 601 }];
+  assert.equal((await f.mall.getMallCatalogForPanel()).goldBean, '601');
+  for (const rows of [[599], [0], [], [600, 600]]) {
+    f.state.bag = rows.map(count => ({ id: 1005, count }));
+    await assert.rejects(f.manual.guardedMallPurchase(f.mallRequest()), /余额/);
+  }
+  assert.equal(f.writes().length, 0);
+  f.state.bag = [{ id: 1005, count: 800 }];
+  await f.warehouse.getBagDetail();
+  assert.equal((await f.mall.getMallCatalogForPanel()).goldBean, '800');
+  f.state.wallet.goldBean = 2;
+  assert.equal((await f.mall.getMallCatalogForPanel()).goldBean, '');
+});
+
+test('unreadable bean balance cannot borrow an old login balance or suppress other offers', async () => {
+  const f = fixture();
+  const { decorateMallEntry } = require('../src/controllers/admin-mall-routes');
+  f.state.featured = [{ goods_id: 1047, enabled: true, price: itemBytes(1005, 300),
+    limit: Buffer.from([8, 2, 24, 50]), is_limited: true, item_ids: [itemBytes(101619, 1)] }];
+  f.state.bagFailure = new Error('synthetic bag failure');
+  const catalog = await f.mall.getMallCatalogForPanel();
+  assert.equal(catalog.zones.packages.length, 1);
+  const row = decorateMallEntry(catalog.zones.featured[0], { status: { goldBean: catalog.goldBean } });
+  assert.equal(row.balanceKnown, false);
+  assert.match(row.purchaseBlockedReason, /刷新金豆豆余额/);
+  f.state.goods = f.state.featured[0];
+  await assert.rejects(f.manual.guardedMallPurchase(f.mallRequest()), /synthetic bag failure/);
+  assert.equal(f.writes().length, 0);
 });

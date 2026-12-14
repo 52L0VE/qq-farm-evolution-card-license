@@ -158,7 +158,9 @@ function registerAdminMallRoutes({
       if (!latest?.connection?.connected || latest.status?.gid !== status.status?.gid) {
         return res.json({ ok: false, error: '账号已切换，请刷新商城' });
       }
-      const decorate = entry => decorateMallEntry(entry, latest);
+      const wallet = Object.hasOwn(catalog, 'goldBean')
+        ? { status: { ...latest.status, goldBean: catalog.goldBean } } : latest;
+      const decorate = entry => decorateMallEntry(entry, wallet);
       const zones = {
         featured: (catalog.zones.featured || []).map(decorate),
         packages: (catalog.zones.packages || []).map(decorate),
@@ -173,6 +175,8 @@ function registerAdminMallRoutes({
           unmappedCount: catalog.unmappedCount || 0,
           fetchedAt: catalog.fetchedAt,
           rpcSlotRead: catalog.rpcSlotRead || 1,
+          rpcSlotsRead: catalog.rpcSlotsRead || [1],
+          featuredUnavailable: catalog.featuredUnavailable === true,
         },
         userTicket: latest.status?.coupon ?? null,
         userDiamond: latest.status?.diamond ?? null,
