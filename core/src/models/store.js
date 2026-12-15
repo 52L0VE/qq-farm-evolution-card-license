@@ -289,6 +289,7 @@ const DEFAULT_AUTOMATION = {
     milk_tea_hire_policy: milkTeaPolicy.cloneHirePolicy(milkTeaPolicy.DEFAULT_HIRE_POLICY),
     milk_tea_work_interaction_type: 1,
     fertilizer_gift: false,
+    gold_bean_gift: false,
     fertilizer_buy_organic: false,
     fertilizer_buy_normal: false,
     mystery_shop_auto_buy: false,
@@ -438,6 +439,7 @@ const DEFAULT_ACCOUNT_CONFIG = {
     fertilizerBuyNormalCount: 1,
     fertilizerBuyNormalThresholdHours: 10,
     fertilizerBuyCheckIntervalMinutes: 60,
+    bagSeedLandRule: { enabled: false, landTypes: ['blue'], fillEmpty: false },
     bagSeedPriority: [],
     bagSeedKnownIds: [],
     bagSeedSkip: [],
@@ -492,6 +494,15 @@ function normalizeFertilizerLandTypes(rawTypes, fallback = DEFAULT_FERTILIZER_LA
         result.push(key);
     }
     return result;
+}
+
+function normalizeBagSeedLandRule(input, fallback = DEFAULT_ACCOUNT_CONFIG.bagSeedLandRule) {
+    const value = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    return {
+        enabled: typeof value.enabled === 'boolean' ? value.enabled : fallback.enabled,
+        landTypes: normalizeFertilizerLandTypes(value.landTypes, fallback.landTypes),
+        fillEmpty: typeof value.fillEmpty === 'boolean' ? value.fillEmpty : fallback.fillEmpty,
+    };
 }
 
 function normalizeOfflineReminder(raw) {
@@ -658,7 +669,7 @@ function cloneAccountConfig(config = DEFAULT_ACCOUNT_CONFIG) {
             auto[key] = normalizeFertilizerLandTypes(srcAuto[key], DEFAULT_FERTILIZER_LAND_TYPES);
             continue;
         }
-        if (['dog_auto_feed', 'dog_auto_supply', 'milk_tea_auto_seeds', 'milk_tea_auto_work', 'milk_tea_auto_upgrade', 'milk_tea_auto_craft', 'milk_tea_auto_hire', 'milk_tea_auto_open', 'milk_tea_auto_boost'].includes(key)) {
+        if (['dog_auto_feed', 'dog_auto_supply', 'gold_bean_gift', 'milk_tea_auto_seeds', 'milk_tea_auto_work', 'milk_tea_auto_upgrade', 'milk_tea_auto_craft', 'milk_tea_auto_hire', 'milk_tea_auto_open', 'milk_tea_auto_boost'].includes(key)) {
             auto[key] = srcAuto[key] === true;
             continue;
         }
@@ -719,6 +730,7 @@ function cloneAccountConfig(config = DEFAULT_ACCOUNT_CONFIG) {
         autoAcceptFriendMinLevel: Math.max(0, Math.min(200, Number(config.autoAcceptFriendMinLevel) || 0)),
         goldenBugKeepCount: Math.max(0, Math.min(9999, Number(config.goldenBugKeepCount) || 0)),
         goldenBugRoundLimit: Math.max(1, Math.min(100, Number(config.goldenBugRoundLimit) || 24)),
+        bagSeedLandRule: normalizeBagSeedLandRule(config.bagSeedLandRule),
         bagSeedPriority: normalizeBagSeedPriority(config.bagSeedPriority),
         bagSeedKnownIds: normalizeBagSeedPriority(config.bagSeedKnownIds),
         bagSeedSkip: normalizeBagSeedPriority(config.bagSeedSkip),
@@ -795,7 +807,7 @@ function normalizeAccountConfig(raw, fallbackConfig = accountFallbackConfig) {
         for (const [key, value] of Object.entries(input.automation)) {
             if (!ALLOWED_AUTOMATION_KEYS.has(key)) continue;
 
-            if (['dog_auto_feed', 'dog_auto_supply', 'milk_tea_auto_seeds', 'milk_tea_auto_work', 'milk_tea_auto_upgrade', 'milk_tea_auto_craft', 'milk_tea_auto_hire', 'milk_tea_auto_open', 'milk_tea_auto_boost'].includes(key)) {
+            if (['dog_auto_feed', 'dog_auto_supply', 'gold_bean_gift', 'milk_tea_auto_seeds', 'milk_tea_auto_work', 'milk_tea_auto_upgrade', 'milk_tea_auto_craft', 'milk_tea_auto_hire', 'milk_tea_auto_open', 'milk_tea_auto_boost'].includes(key)) {
                 cfg.automation[key] = value === true;
             } else if (key === 'milk_tea_seed_policy') {
                 cfg.automation[key] = milkTeaPolicy.normalizeSeedPolicy(value, cfg.automation[key]);
@@ -932,6 +944,9 @@ function normalizeAccountConfig(raw, fallbackConfig = accountFallbackConfig) {
     }
 
     // 背包种子优先级
+    if (input.bagSeedLandRule != null) {
+        cfg.bagSeedLandRule = normalizeBagSeedLandRule(input.bagSeedLandRule, cfg.bagSeedLandRule);
+    }
     if (input.bagSeedPriority !== undefined && input.bagSeedPriority !== null) {
         cfg.bagSeedPriority = normalizeBagSeedPriority(input.bagSeedPriority);
     }
@@ -981,6 +996,7 @@ function pickDefaultPlanConfig(raw) {
         goldenBugKeepCount: cfg.goldenBugKeepCount,
         goldenBugRoundLimit: cfg.goldenBugRoundLimit,
         autoAcceptFriendMinLevel: cfg.autoAcceptFriendMinLevel,
+        bagSeedLandRule: normalizeBagSeedLandRule(cfg.bagSeedLandRule),
         bagSeedPriority: [...cfg.bagSeedPriority],
         bagSeedSkip: [...cfg.bagSeedSkip],
         shopWhenBagSeedsSkipped: cfg.shopWhenBagSeedsSkipped === true,
@@ -1367,6 +1383,7 @@ function getConfigSnapshot(accountId) {
         fertilizerBuyCheckIntervalMinutes: Math.max(1, Math.min(1440, Number(cfg.fertilizerBuyCheckIntervalMinutes) || 60)),
         goldenBugKeepCount: Math.max(0, Math.min(9999, Number(cfg.goldenBugKeepCount) || 0)),
         goldenBugRoundLimit: Math.max(1, Math.min(100, Number(cfg.goldenBugRoundLimit) || 24)),
+        bagSeedLandRule: normalizeBagSeedLandRule(cfg.bagSeedLandRule),
         bagSeedPriority: [...cfg.bagSeedPriority],
         bagSeedFallbackStrategy: cfg.bagSeedFallbackStrategy,
         bagSeedKnownIds: [...cfg.bagSeedKnownIds || []],
@@ -1386,7 +1403,7 @@ function applyConfigSnapshot(patch = {}, opts = {}) {
     if (patch.automation && typeof patch.automation === 'object') {
         for (const [key, value] of Object.entries(patch.automation)) {
             if (cfg.automation[key] === undefined) continue;
-            if (['dog_auto_feed', 'dog_auto_supply', 'milk_tea_auto_seeds', 'milk_tea_auto_work', 'milk_tea_auto_upgrade', 'milk_tea_auto_craft', 'milk_tea_auto_hire', 'milk_tea_auto_open', 'milk_tea_auto_boost'].includes(key)) {
+            if (['dog_auto_feed', 'dog_auto_supply', 'gold_bean_gift', 'milk_tea_auto_seeds', 'milk_tea_auto_work', 'milk_tea_auto_upgrade', 'milk_tea_auto_craft', 'milk_tea_auto_hire', 'milk_tea_auto_open', 'milk_tea_auto_boost'].includes(key)) {
                 cfg.automation[key] = value === true;
             } else if (key === 'milk_tea_seed_policy') {
                 cfg.automation[key] = milkTeaPolicy.normalizeSeedPolicy(value, cfg.automation[key]);
@@ -1489,6 +1506,9 @@ function applyConfigSnapshot(patch = {}, opts = {}) {
     }
     if (patch.goldenBugRoundLimit !== undefined && patch.goldenBugRoundLimit !== null) {
         cfg.goldenBugRoundLimit = Math.max(1, Math.min(100, Number(patch.goldenBugRoundLimit) || 24));
+    }
+    if (patch.bagSeedLandRule != null) {
+        cfg.bagSeedLandRule = normalizeBagSeedLandRule(patch.bagSeedLandRule, cfg.bagSeedLandRule);
     }
     if (patch.bagSeedPriority !== undefined && patch.bagSeedPriority !== null) {
         cfg.bagSeedPriority = normalizeBagSeedPriority(patch.bagSeedPriority);
@@ -1616,6 +1636,10 @@ function readFriendBadRetryDate(accountId) {
 
 function getFriendBadRetryDate(accountId) {
     return readFriendBadRetryDate(accountId) ?? String(getAccountConfigSnapshot(accountId).friendBadRetryDate || '');
+}
+
+function getBagSeedLandRule(accountId) {
+    return normalizeBagSeedLandRule(getAccountConfigSnapshot(accountId).bagSeedLandRule);
 }
 
 function getBagSeedPriority(accountId) {
@@ -2554,6 +2578,7 @@ module.exports = {
     getPrioritize2x2Crops,
     getFriendBadRetryDate,
     saveFriendBadRetryDate,
+    getBagSeedLandRule,
     getBagSeedPriority,
     getBagSeedSkip,
     getShopWhenBagSeedsSkipped,

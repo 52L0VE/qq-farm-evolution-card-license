@@ -49,6 +49,7 @@ export interface AutomationConfig {
   sell?: boolean
   sell_fruit_scope?: SellFruitScope
   fertilizer_gift?: boolean
+  gold_bean_gift?: boolean
   fertilizer_buy_organic?: boolean
   fertilizer_buy_normal?: boolean
   mystery_shop_auto_buy?: boolean
@@ -138,6 +139,7 @@ export interface SettingsState {
   plantingStrategy: string
   preferredSeedId: number
   prioritize2x2Crops: boolean
+  bagSeedLandRule: { enabled: boolean, landTypes: string[], fillEmpty: boolean }
   bagSeedPriority: number[]
   bagSeedKnownIds: number[]
   bagSeedSkip: number[]
@@ -209,6 +211,7 @@ export const useSettingStore = defineStore('setting', () => {
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
     prioritize2x2Crops: false,
+    bagSeedLandRule: { enabled: false, landTypes: ['blue'], fillEmpty: false },
     bagSeedPriority: [],
     bagSeedKnownIds: [],
     bagSeedSkip: [],
@@ -248,6 +251,7 @@ export const useSettingStore = defineStore('setting', () => {
       plantingStrategy: 'max_exp',
       preferredSeedId: 0,
       prioritize2x2Crops: false,
+      bagSeedLandRule: { enabled: false, landTypes: ['blue'], fillEmpty: false },
       bagSeedPriority: [],
       bagSeedKnownIds: [],
       bagSeedSkip: [],
@@ -329,6 +333,7 @@ export const useSettingStore = defineStore('setting', () => {
         settings.value.fertilizerBuyCheckIntervalMinutes = d.fertilizerBuyCheckIntervalMinutes ?? 30
         settings.value.goldenBugKeepCount = d.goldenBugKeepCount ?? 0
         settings.value.goldenBugRoundLimit = d.goldenBugRoundLimit ?? 24
+        settings.value.bagSeedLandRule = d.bagSeedLandRule ?? { enabled: false, landTypes: ['blue'], fillEmpty: false }
         settings.value.bagSeedPriority = d.bagSeedPriority ?? []
         settings.value.bagSeedKnownIds = d.bagSeedKnownIds ?? []
         settings.value.bagSeedSkip = d.bagSeedSkip ?? []
@@ -366,6 +371,7 @@ export const useSettingStore = defineStore('setting', () => {
         plantingStrategy: settingsSnapshot.plantingStrategy,
         preferredSeedId: settingsSnapshot.preferredSeedId,
         prioritize2x2Crops: settingsSnapshot.prioritize2x2Crops === true,
+        bagSeedLandRule: settingsSnapshot.bagSeedLandRule,
         bagSeedPriority: settingsSnapshot.bagSeedPriority,
         bagSeedKnownIds: settingsSnapshot.bagSeedKnownIds,
         bagSeedSkip: settingsSnapshot.bagSeedSkip,
