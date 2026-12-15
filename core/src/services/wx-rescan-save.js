@@ -302,7 +302,6 @@ async function completeOwnedWxRescan({ accountId, sessionId, openid, owner, isCu
         loginBuffer: grant.loginBuffer,
         refreshtoken: grant.refreshtoken,
         accesstoken: grant.accesstoken,
-        wxProvider: grant.provider || account.wxProvider || 'appstore',
         wxCredentialExpiresAt: grant.wxCredentialExpiresAt,
         wxCredentialExpiresIn: grant.wxCredentialExpiresIn,
         wxRefreshTokenObservedAt: grant.wxRefreshTokenObservedAt,

@@ -383,7 +383,6 @@ function registerAdminAccountRoutes({
           loginBuffer: pending.loginBuffer,
           refreshtoken: pending.refreshtoken,
           accesstoken: pending.accesstoken,
-          wxProvider: pending.provider || "appstore",
           wxCredentialExpiresAt: pending.wxCredentialExpiresAt,
           wxCredentialExpiresIn: pending.wxCredentialExpiresIn,
           wxRefreshTokenObservedAt: pending.wxRefreshTokenObservedAt,
@@ -476,7 +475,6 @@ function registerAdminAccountRoutes({
           }
           Object.assign(nextAccount, {
             loginBuffer: latest.loginBuffer, refreshtoken: latest.refreshtoken, accesstoken: latest.accesstoken,
-            wxProvider: latest.provider || "appstore",
             wxCredentialExpiresAt: latest.wxCredentialExpiresAt, wxCredentialExpiresIn: latest.wxCredentialExpiresIn,
             wxRefreshTokenObservedAt: latest.wxRefreshTokenObservedAt, wxCredentialLastSuccessAt: latest.wxCredentialLastSuccessAt,
           });
