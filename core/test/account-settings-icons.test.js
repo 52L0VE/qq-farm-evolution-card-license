@@ -35,7 +35,7 @@ test('account toggle renders Carbon icons, emits once, and follows account and d
   const modalStub = { __esModule: true, default: { render: () => null } };
   const AccountSettingsTab = compileSfcModule(accountTabPath, (spec) => {
     if (spec === 'vue') return vue;
-    if (spec === '@/components/AccountModal.vue' || spec === '@/components/ConfirmModal.vue'
+    if (spec === '@/components/AccountDialog' || spec === '@/components/ConfirmModal.vue'
       || spec === '@/components/settings/HarvestLinkSettings.vue') return modalStub;
     if (spec === '@/stores/account') return { getPlatformClass: () => '', getPlatformLabel: () => '' };
     return undefined;
