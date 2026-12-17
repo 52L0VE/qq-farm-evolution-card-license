@@ -31,5 +31,24 @@ async function capture(dataDir) {
     }
     return hosts.sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
-async function verify(dataDir, before) { return JSON.stringify(await capture(dataDir)) === JSON.stringify(before); }
-module.exports = { capture, verify, tcpSockets };
+/** The session host shares its process with the business runtime, which may
+ * open short-lived HTTPS sockets (telemetry, license, avatars) besides the
+ * long-lived game TCP connection. Requiring the exact socket list makes an
+ * update hang whenever such a transient socket appears or disappears around
+ * the restart. Require the same host/auth state plus at least one physical TCP
+ * socket that existed before the restart and still exists afterwards; a
+ * reconnected game connection gets a new inode and fails this check. */
+function samePhysicalCapture(before, after) {
+    if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
+    const currentById = new Map(after.map(item => [String(item.accountId), item]));
+    return before.every(item => {
+        const current = currentById.get(String(item.accountId));
+        if (!current) return false;
+        return ['hostId', 'pid', 'starttime', 'socketInode', 'connectionEpoch', 'loginEpoch',
+            'firstLoginReadyAt', 'loginReadyAt'].every(key => item[key] === current[key])
+            && Array.isArray(item.sockets) && Array.isArray(current.sockets)
+            && item.sockets.some(socket => current.sockets.includes(socket));
+    });
+}
+async function verify(dataDir, before) { return samePhysicalCapture(before, await capture(dataDir)); }
+module.exports = { capture, verify, samePhysicalCapture, tcpSockets };

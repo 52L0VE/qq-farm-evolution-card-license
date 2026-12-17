@@ -305,3 +305,19 @@ test('a definitive credential failure that rotates tokens during preparation ski
   assert.deepEqual(result.handoff.skippedAccountIds, ['fixture-wx']);
   assert.equal(coordinator.validateWxRestart(result.handoff), true);
 });
+
+test('physical proof tolerates transient HTTPS sockets but requires the preserved game socket', () => {
+  const { samePhysicalCapture } = require('../src/runtime/session-physical-proof');
+  const before = [{ accountId: 'fixture-wx', hostId: 'host', pid: 10, starttime: '20',
+    socketInode: '30', sockets: ['100', '101'], connectionEpoch: 1, loginEpoch: 1,
+    firstLoginReadyAt: 40, loginReadyAt: 40 }];
+  const clone = patches => [{ ...before[0], ...patches }];
+  assert.equal(samePhysicalCapture(before, clone({ sockets: ['101'] })), true);
+  assert.equal(samePhysicalCapture(before, clone({ sockets: ['101', '102'] })), true);
+  assert.equal(samePhysicalCapture(before, clone({ sockets: ['200'] })), false);
+  assert.equal(samePhysicalCapture(before, clone({ sockets: [] })), false);
+  assert.equal(samePhysicalCapture(before, clone({ connectionEpoch: 2 })), false);
+  assert.equal(samePhysicalCapture(before, clone({ pid: 11 })), false);
+  assert.equal(samePhysicalCapture(before, []), false);
+  assert.equal(samePhysicalCapture([], []), true);
+});
