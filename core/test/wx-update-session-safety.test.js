@@ -242,3 +242,66 @@ test('fresh Code is privately handed off once and rejected after binding changes
     assert.equal(fs.existsSync(file), false);
   }
 });
+
+test('connected WeChat accounts already marked for rescan are skipped instead of blocking update preparation', async () => {
+  let time = 100000;
+  const make = id => ({ id, username: 'fixture-owner', platform: 'wx', wxid: `${id}-openid`,
+    autoLogin: true, loginBuffer: 'fixture-buffer', refreshtoken: 'fixture-refresh', code: 'used-code' });
+  const accounts = [make('fixture-blocked'), make('fixture-healthy')];
+  const workers = Object.fromEntries(accounts.map(account => [account.id,
+    { status: { connection: { connected: true } } }]));
+  const blocked = new Set(['fixture-blocked']);
+  const prepared = [];
+  const coordinator = createWxRestartCoordinator({
+    getAccounts: () => ({ accounts }), isAutoLogin: a => a.autoLogin === true, workers, now: () => time,
+    autoCodeRefresh: {
+      isCredentialBlocked: id => blocked.has(String(id)),
+      prepareRestartCode: async id => { prepared.push(String(id)); return { code: 'fresh-code', generation: 1 }; },
+      isRestartGenerationCurrent: () => true,
+    },
+  });
+  const request = { targetCommit: 'b'.repeat(40), nonce: 'blocked-skip-test-nonce',
+    oldPid: 12345, oldStartTicks: '555' };
+  const result = await coordinator.prepareWxRestart(request);
+  assert.equal(result.ok, true);
+  assert.deepEqual(prepared, ['fixture-healthy']);
+  assert.deepEqual(result.handoff.accounts.map(item => item.accountId), ['fixture-healthy']);
+  assert.deepEqual(result.handoff.skippedAccountIds, ['fixture-blocked']);
+  assert.equal(coordinator.validateWxRestart(result.handoff), true);
+  workers['fixture-blocked'].status.connection.connected = false;
+  assert.equal(coordinator.validateWxRestart(result.handoff), true);
+  const file = path.resolve(temporary, `${request.nonce}.json`);
+  fs.writeFileSync(file, JSON.stringify(result.handoff), { mode: 0o600 });
+  const codes = consumeWxRestartHandoff({ file, directory: temporary, ...request,
+    actualCommit: request.targetCommit, getAccounts: () => ({ accounts }),
+    isAutoLogin: a => a.autoLogin === true, now: () => time });
+  assert.equal(codes.get('fixture-healthy')?.code, 'fresh-code');
+  assert.equal(codes.has('fixture-blocked'), false);
+});
+
+test('a definitive credential failure that rotates tokens during preparation skips only that account', async () => {
+  let time = 100000;
+  let blocked = false;
+  const accounts = [{ id: 'fixture-wx', username: 'fixture-owner', platform: 'wx', wxid: 'fixture-openid',
+    autoLogin: true, loginBuffer: 'fixture-buffer', refreshtoken: 'fixture-refresh', code: 'used-code' }];
+  const workers = { 'fixture-wx': { status: { connection: { connected: true } } } };
+  const coordinator = createWxRestartCoordinator({
+    getAccounts: () => ({ accounts }), isAutoLogin: a => a.autoLogin === true, workers, now: () => time,
+    autoCodeRefresh: {
+      isCredentialBlocked: () => blocked,
+      prepareRestartCode: async () => {
+        accounts[0].refreshtoken = 'rotated-refresh';
+        blocked = true;
+        return null;
+      },
+      isRestartGenerationCurrent: () => true,
+    },
+  });
+  const request = { targetCommit: 'c'.repeat(40), nonce: 'blocked-rotate-test-nonce',
+    oldPid: 12345, oldStartTicks: '555' };
+  const result = await coordinator.prepareWxRestart(request);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.handoff.accounts, []);
+  assert.deepEqual(result.handoff.skippedAccountIds, ['fixture-wx']);
+  assert.equal(coordinator.validateWxRestart(result.handoff), true);
+});

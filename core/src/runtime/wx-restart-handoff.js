@@ -34,12 +34,20 @@ function createWxRestartCoordinator({ runtimeMode, getAccounts, isAutoLogin, wor
   const connected = () => list().filter(a => a.platform === 'wx' && isAutoLogin(a)
     && workers[String(a.id)]?.status?.connection?.connected === true);
   const liveIds = () => connected().map(a => String(a.id)).sort();
+  const credentialBlocked = accountId => {
+    try {
+      return typeof autoCodeRefresh?.isCredentialBlocked === 'function'
+        && autoCodeRefresh.isCredentialBlocked(accountId) === true;
+    } catch { return false; }
+  };
 
   function validateWxRestart(handoff) {
     const time = now();
+    const skipped = new Set((handoff?.skippedAccountIds || []).map(String));
+    const live = liveIds().filter(id => !skipped.has(id));
     if (unknownConnection() || !validEnvelope(handoff, handoff || {}, time)
       || wxAccountsStamp(list(), isAutoLogin) !== handoff.accountsStamp
-      || JSON.stringify(liveIds()) !== JSON.stringify([...handoff.accounts.map(a => a.accountId), ...(handoff.sessions || []).filter(s => list().some(a => a.platform === 'wx' && String(a.id) === s.accountId && s.connected)).map(s => s.accountId)].sort())) return false;
+      || JSON.stringify(live) !== JSON.stringify([...handoff.accounts.map(a => a.accountId), ...(handoff.sessions || []).filter(s => list().some(a => a.platform === 'wx' && String(a.id) === s.accountId && s.connected)).map(s => s.accountId)].sort())) return false;
     const current = handoff.accounts.every(item => autoCodeRefresh.isRestartGenerationCurrent(item.accountId, item.generation));
     if (!current) return false;
     return typeof validatePersistentSessions === 'function'
@@ -54,6 +62,7 @@ function createWxRestartCoordinator({ runtimeMode, getAccounts, isAutoLogin, wor
     const preservedIds = new Set(sessions.map(item => item.accountId));
     const selected = connected().filter(account => !preservedIds.has(String(account.id)));
     const entries = [];
+    const skippedIds = new Set();
     const createdAt = now();
     const initialStamp = wxAccountsStamp(list(), isAutoLogin);
     const initialAccounts = new Map(list().filter(a => a.platform === 'wx').map(a =>
@@ -63,9 +72,17 @@ function createWxRestartCoordinator({ runtimeMode, getAccounts, isAutoLogin, wor
       const before = list().find(a => String(a.id) === String(account.id));
       if (!before || accountStamp(before, isAutoLogin) !== initialAccounts.get(String(account.id)))
         return unavailable('account_changed');
+      // An account whose authorization is already invalid (needs a new scan)
+      // cannot receive a fresh Code. Skip it instead of blocking the whole
+      // update: the new runtime will keep it offline awaiting rescan while
+      // healthy accounts still hand off their connections.
+      if (credentialBlocked(account.id)) { skippedIds.add(String(account.id)); continue; }
       const result = await autoCodeRefresh.prepareRestartCode(account.id, { guard: request.guard, intentKey: request.nonce });
-      if (!result?.code || (request.guard && !request.guard()))
-        return unavailable(request.guard && !request.guard() ? 'cancelled' : 'unavailable');
+      if (request.guard && !request.guard()) return unavailable('cancelled');
+      if (!result?.code) {
+        if (credentialBlocked(account.id)) { skippedIds.add(String(account.id)); continue; }
+        return unavailable('unavailable');
+      }
       const latest = list().find(a => String(a.id) === String(account.id));
       if (!latest || !isAutoLogin(latest)) return unavailable('account_changed');
       entries.push({ accountId: String(account.id), accountStamp: accountStamp(latest, isAutoLogin),
@@ -75,16 +92,19 @@ function createWxRestartCoordinator({ runtimeMode, getAccounts, isAutoLogin, wor
     // Changes to a different account invalidate the batch too.
     const current = list();
     const selectedIds = new Set(entries.map(a => a.accountId));
-    const untouchedChanged = current.some(a => a.platform === 'wx' && !selectedIds.has(String(a.id))
+    const untouchedChanged = current.some(a => a.platform === 'wx'
+      && !selectedIds.has(String(a.id)) && !skippedIds.has(String(a.id))
       && accountStamp(a, isAutoLogin) !== initialAccounts.get(String(a.id)))
       || current.filter(a => a.platform === 'wx').length !== initialAccounts.size;
     const handoff = { version: 1, targetCommit: request.targetCommit, nonce: request.nonce,
       oldPid: request.oldPid, oldStartTicks: request.oldStartTicks, createdAt,
       ...(!sessions.length && ['thread', 'fork'].includes(runtimeMode) && { runtimeMode }),
-      expiresAt: createdAt + HANDOFF_TTL_MS, accountsStamp: wxAccountsStamp(current, isAutoLogin), accounts: entries, sessions };
+      expiresAt: createdAt + HANDOFF_TTL_MS, accountsStamp: wxAccountsStamp(current, isAutoLogin), accounts: entries, sessions,
+      ...(skippedIds.size ? { skippedAccountIds: [...skippedIds].sort() } : {}) };
     // Per-account preparation guards handle selected accounts; unchanged empty
     // batches must also reject a concurrent rescan or new account.
-    if ((request.guard && !request.guard()) || untouchedChanged || (!entries.length && handoff.accountsStamp !== initialStamp)
+    if ((request.guard && !request.guard()) || untouchedChanged
+      || (!entries.length && !skippedIds.size && handoff.accountsStamp !== initialStamp)
       || entries.some(item => item.accountStamp !== accountStamp(current.find(a => String(a.id) === item.accountId) || {}, isAutoLogin))
       || !await validateWxRestart(handoff)) return unavailable('account_changed');
     transferred = true;
