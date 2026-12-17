@@ -48,4 +48,50 @@ function linkDependencies(source, target) {
     }
 }
 
-module.exports = { offlineEnv, linkDependencies };
+// The bot runs with umask 077 to protect runtime data, but dependency
+// installation inherits that mask: pnpm's .bin shims and native esbuild
+// binaries then lack execute bits (600) and web builds fail with EACCES.
+// Restore executable bits on every dependency tree we reuse or install,
+// without touching package sources or secrets.
+function ensureDependencyExecutables(root) {
+    let changed = 0;
+    const seen = new Set();
+    const makeExecutable = file => {
+        try {
+            const stat = fs.statSync(file);
+            if (!stat.isFile() || (stat.mode & 0o111) === 0o111) return;
+            fs.chmodSync(file, stat.mode | 0o111);
+            changed += 1;
+        } catch { /* best-effort permission repair */ }
+    };
+    const walk = dir => {
+        let real;
+        try { real = fs.realpathSync(dir); } catch { return; }
+        if (seen.has(real)) return;
+        seen.add(real);
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        const dirName = path.basename(dir);
+        const inBin = dirName === '.bin';
+        for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            if (entry.isSymbolicLink()) {
+                if (entry.name === '.bin') walk(full);
+                else if (inBin) makeExecutable(full);
+                continue;
+            }
+            if (entry.isDirectory()) { walk(full); continue; }
+            if (!entry.isFile()) continue;
+            if (inBin) { makeExecutable(full); continue; }
+            if (dirName === 'bin' && entry.name === 'esbuild'
+                && /(?:^|[\/])(?:@esbuild|esbuild@)/.test(full)) makeExecutable(full);
+        }
+    };
+    for (const relative of ['node_modules', 'core/node_modules', 'web/node_modules']) {
+        const dir = path.join(root, relative);
+        try { if (fs.statSync(dir).isDirectory()) walk(dir); } catch { /* missing dependency tree */ }
+    }
+    return changed;
+}
+
+module.exports = { offlineEnv, linkDependencies, ensureDependencyExecutables };

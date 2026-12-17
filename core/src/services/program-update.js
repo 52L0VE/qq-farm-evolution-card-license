@@ -14,7 +14,7 @@ const pub = require('./evolution-publish');
 const { resolveKnowledgeDir } = require('./evolution-knowledge');
 const versions = require('./program-version');
 const { bindWxRestartIpc, relayWxRestartIpc, supportsWxRestart } = require('./wx-restart-ipc');
-const { offlineEnv, linkDependencies } = require('./program-build');
+const { offlineEnv, linkDependencies, ensureDependencyExecutables } = require('./program-build');
 const ROOT = path.resolve(__dirname, '../../..');
 const STATE = 'program-update.json';
 const LOCK = 'program-update-lock';
@@ -280,6 +280,8 @@ async function prepareDependencies({ sourceRoot, taskRoot, artifactsRoot, execut
     const cache = require('./program-update-cache');
     const reuse = cache.reusableDependencies(sourceRoot, taskRoot);
     if (reuse.reused) {
+        // Repair dependencies cached by an earlier install under umask 077.
+        ensureDependencyExecutables(sourceRoot);
         linkDependencies(sourceRoot, taskRoot);
         for (const [context, root] of reuse.identity.roots) if (fs.realpathSync(path.join(taskRoot, context, 'node_modules')) !== root) throw new Error('dependency_identity_changed');
         return { root: sourceRoot, reused: true };
@@ -294,6 +296,7 @@ async function prepareDependencies({ sourceRoot, taskRoot, artifactsRoot, execut
         const out = path.join(root, file); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.copyFileSync(from, out);
     }
     await execute('pnpm', ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd: root, env: offlineEnv() });
+    ensureDependencyExecutables(root);
     linkDependencies(root, taskRoot);
     return { root, reused: false };
 }
@@ -432,4 +435,4 @@ function restoreSharedProof(dataDir, state) {
         else put(path.join(dataDir, name), JSON.parse(previous[name]));
     }
 }
-module.exports = { upgradeOwnerDispatcher, prepareDependencies, publicState, validationEnv, offlineEnv, restoreSharedProof, check, begin, safeState, runWorker, lockHeld, assertTrustedOrigin, assertCandidate, starttime, put, read, makeExecutor, linkDependencies };
+module.exports = { upgradeOwnerDispatcher, prepareDependencies, publicState, validationEnv, offlineEnv, restoreSharedProof, check, begin, safeState, runWorker, lockHeld, assertTrustedOrigin, assertCandidate, starttime, put, read, makeExecutor, linkDependencies, ensureDependencyExecutables };

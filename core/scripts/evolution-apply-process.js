@@ -575,6 +575,12 @@ async function main() {
       }
     }
     if (!bundleReuse.prepared) {
+      // Reused dependencies may have been installed under the bot's umask 077;
+      // repair .bin/esbuild execute bits before spawning the web build.
+      try { require('../src/services/program-build').ensureDependencyExecutables(deployRoot); }
+      catch (error) {
+        if (error?.code !== 'MODULE_NOT_FOUND' || !String(error.message || '').includes('program-build')) throw error;
+      }
       if (programUpdateId && updateState.artifactsRoot) {
         const output = path.join(updateState.artifactsRoot, `helper-web-${Date.now()}`);
         fs.mkdirSync(output, { mode: 0o700 });

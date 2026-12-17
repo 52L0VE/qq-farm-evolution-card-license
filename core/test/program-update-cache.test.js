@@ -264,3 +264,45 @@ test('ordinary and optional builds cannot inherit publication or provider creden
         'ACCESS_TOKEN', 'private_key', 'FARM_ACCOUNT_ID', 'QQ_PASSWORD', 'BARK_URL']) env[key] = 'fixture';
     assert.deepEqual(updater.offlineEnv(env), { PATH: env.PATH, TMPDIR: temporary, LANG: 'C', NODE_OPTIONS: '' });
 });
+
+test('reused dependencies installed under umask 077 have executable shims and esbuild repaired', async () => {
+    const f = fixture();
+    const shim = put(f.dependencies, 'web/node_modules/.bin/vue-tsc', '#!/bin/sh\nexit 0\n');
+    const nested = put(f.dependencies, 'node_modules/.pnpm/demo@1.0.0/node_modules/demo/node_modules/.bin/demo', '#!/bin/sh\n');
+    const binary = put(f.dependencies, 'node_modules/.pnpm/@esbuild+linux-x64@0.27.3/node_modules/@esbuild/linux-x64/bin/esbuild', 'synthetic-binary');
+    const binaryJs = put(f.dependencies, 'node_modules/.pnpm/esbuild@0.27.3/node_modules/esbuild/bin/esbuild', 'synthetic-js');
+    for (const file of [shim, nested, binary, binaryJs]) fs.chmodSync(file, 0o600);
+    const target = f.worktree('target'); const artifactsRoot = path.join(f.dir, 'artifacts'); fs.mkdirSync(artifactsRoot);
+    const before = process.umask(0o077);
+    let result;
+    try {
+        result = await updater.prepareDependencies({ sourceRoot: f.root, taskRoot: target, artifactsRoot,
+            execute: async () => { throw new Error('reused dependencies must not reinstall'); } });
+    } finally { process.umask(before); }
+    assert.equal(result.reused, true);
+    for (const file of [shim, nested, binary, binaryJs])
+        assert.equal(fs.statSync(file).mode & 0o111, 0o111, `${file} lost execute permission`);
+});
+
+test('fresh dependency installation repairs shims created with a restrictive umask', async () => {
+    const f = fixture();
+    const target = f.worktree('target');
+    fs.appendFileSync(path.join(target, 'pnpm-lock.yaml'), '# fresh install\n');
+    const artifactsRoot = path.join(f.dir, 'artifacts'); fs.mkdirSync(artifactsRoot);
+    const before = process.umask(0o077);
+    let result;
+    try {
+        result = await updater.prepareDependencies({ sourceRoot: f.root, taskRoot: target, artifactsRoot,
+            execute: async (command, args, options) => {
+                const shim = put(options.cwd, 'node_modules/.bin/vue-tsc', '#!/bin/sh\nexit 0\n');
+                const binary = put(options.cwd, 'node_modules/.pnpm/@esbuild+linux-x64@0.27.3/node_modules/@esbuild/linux-x64/bin/esbuild', 'synthetic-binary');
+                fs.chmodSync(shim, 0o600); fs.chmodSync(binary, 0o600);
+                put(options.cwd, 'pnpm-lock.yaml', 'synthetic-lock-v2\n');
+            } });
+    } finally { process.umask(before); }
+    assert.equal(result.reused, false);
+    const root = path.join(artifactsRoot, 'dependencies');
+    for (const file of [path.join(root, 'node_modules/.bin/vue-tsc'),
+        path.join(root, 'node_modules/.pnpm/@esbuild+linux-x64@0.27.3/node_modules/@esbuild/linux-x64/bin/esbuild')])
+        assert.equal(fs.statSync(file).mode & 0o111, 0o111, `${file} lost execute permission`);
+});
