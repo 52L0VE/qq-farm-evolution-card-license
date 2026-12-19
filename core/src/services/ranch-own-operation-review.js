@@ -29,7 +29,7 @@ function create(quote, operation) {
   const { plan } = quote;
   const keys = operation.verifiedKeys?.length ? operation.verifiedKeys : targets(plan);
   return { owner: String(quote.origin).split(':')[0], action: plan.action, keys, limits: quote.reviewLimits,
-    ...(plan.action === 'buy' && { currencies: plan.costItems.map(item => item.id) }),
+    ...(plan.action === 'buy' && { currencies: plan.costItems.map(item => item.id), at: operation.at || quote.at || 0 }),
     ...(plan.action === 'place' && { occupiedGoal: plan.marker.occupied + plan.count }) };
 }
 
@@ -48,7 +48,7 @@ function stalled(quote, operation, now) {
       goal: plan.marker.occupied + plan.count, stock: quote.feedBefore?.grass };
   if (plan.action === 'buy' && quote.feedBefore)
     return { owner, action: 'buy', keys: targets(plan), limits: { 7001: (BigInt(quote.feedBefore.grass) + BigInt(plan.count)).toString() },
-      currencies: plan.costItems.map(item => item.id) };
+      currencies: plan.costItems.map(item => item.id), at: operation.at || quote.at || 0 };
 }
 
 function outstanding(guard, snapshot, raw) {
@@ -93,7 +93,8 @@ function outstanding(guard, snapshot, raw) {
 function blocks(holds, owner, plan) {
   return Object.values(holds || {}).some(guard => guard.owner === owner
     && ((guard.action === 'taskSale' && guard.keys.includes(plan.taskSale?.id))
-      || guard.currencies?.some(id => plan.costItems.some(item => item.id === id))
+      || !(guard.action === 'buy' && guard.currencyReleased === true && plan.action === 'buy')
+         && guard.currencies?.some(id => plan.costItems.some(item => item.id === id))
       || guard.action === plan.action && targets(plan).some(key => guard.keys.includes(key))));
 }
 

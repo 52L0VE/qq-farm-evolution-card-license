@@ -35,6 +35,8 @@ const { reviewDelay, CLEAN_CHECK_LIMIT, CLEAN_DEFER_MS, QUICK_REVIEWS } = requir
 const STEAL_VISIT_CALLS = 8;
 const FRIEND_PANEL_TASK_ID = '300008';
 const FRIEND_PANEL_TASK_RECHECK_MS = 30000;
+// Age relaxes the currency lock for unrelated purchases only. Delivery clears the product lock.
+const BUY_HOLD_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const FRIEND_SLOTS = policyTools.SLOTS.flatMap((slot, index) => slot.friend ? [index] : []);
 const upgradeHoldKey = (owner, instance, action) => `${owner}:${instance}:${action}`;
 const AUTO_SCAN_REASONS = { RANCH_FARM_PRIORITY: 'farm_priority', RANCH_BUDGET_BUSY: 'request_budget',
@@ -1356,6 +1358,13 @@ function createRanchService({ network, file, now = Date.now, quoteNow = now, can
     const owner = String(network.getUserState().gid);
     for (const [id, guard] of Object.entries(data.autoOperationHolds || {})) {
       if (guard.owner !== owner) continue;
+      if (guard.action === 'buy') {
+        const now = quoteNow();
+        // Legacy records have no reliable creation date. Start the clock on first observation.
+        if (!Number.isSafeInteger(guard.at) || guard.at < 1e12 || guard.at > now) guard.at = now;
+        guard.currencyReleased = now - guard.at >= BUY_HOLD_TTL_MS
+          && guard.keys.length > 0 && guard.keys.every(key => /^[1-9]\d*$/.test(guard.limits?.[key]));
+      }
       const keys = ownAudit.outstanding(guard, snapshot, raw);
       if (keys?.length === 0) delete data.autoOperationHolds[id];
       else if (keys) guard.keys = keys;
