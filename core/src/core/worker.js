@@ -533,6 +533,8 @@ async function onTimer_shop_travel() {
             && !(auto.friend !== false && auto.friend_steal && stealIsImminent(1500));
     };
     await require('../services/shop-travel-actions').tick(current);
+    await require('../services/qingmei-activity').patrol(current);
+    await require('../services/solar-calendar').patrol(current);
 }
 
 function startRanchAutomationTimer() {
@@ -1212,7 +1214,9 @@ function pauseRemainMsNow() {
 }
 
 function nextActivityRewardsAt() {
-    return require('../services/shop-travel-actions').nextAt?.() ?? Infinity;
+    return Math.min(require('../services/shop-travel-actions').nextAt?.() ?? Infinity,
+        require('../services/qingmei-activity').nextAt?.() ?? Infinity,
+        require('../services/solar-calendar').nextAt?.() ?? Infinity);
 }
 
 async function runUnifiedTick(onPatrol) {
@@ -1771,7 +1775,7 @@ async function handleApiCall(msg) {
     if (FRIEND_PANEL_ENTRY_METHODS.has(method) || BAG_PANEL_ENTRY_METHODS.has(method) || method === 'getOfficialAnnouncements'
         || method === 'getEmailSnapshot' || method === 'getGameUpdateEvidence'
         || ['getFriendItems', 'setFriendItemPolicy', 'useFriendItem', 'getRareSeedShop', 'setRareSeedPolicy', 'getPetTravel', 'getPetDiaries', 'getTravelFriends', 'getTravelCards', 'setPetTravelPolicy', 'runPetTravelAction'].includes(method)
-        || ['getQingmeiActivity', 'claimQingmeiDailySeed', 'startQingmeiBrew', 'continueQingmeiBrew', 'settleQingmeiBrew'].includes(method)
+        || ['getQingmeiActivity', 'setQingmeiPolicy', 'claimQingmeiDailySeed', 'startQingmeiBrew', 'continueQingmeiBrew', 'settleQingmeiBrew'].includes(method)
         || ['getRanchState', 'getRanchFriends', 'getRanchFriend', 'getRanchCleanOperation', 'getRanchOperation', 'reportRanchFriendPanel', 'prepareRanchAction', 'operateRanch', 'acknowledgeRanch'].includes(method)) {
         const ws = getWs();
         if (!isRunning || !loginReady || !ws || ws.readyState !== 1) {
@@ -2061,6 +2065,10 @@ async function handleApiCall(msg) {
                 break;
             }
             // 琼酿换万金（黑布林）活动 2026-12-18 新一期：独立服务，不走已退役的 activity.js 写入口。
+            case 'setQingmeiPolicy':
+                result = require('../services/qingmei-activity').setQingmeiPolicy(args[0]);
+                if (unifiedSchedulerRunning && !unifiedTickActive) scheduleUnifiedNextTick();
+                break;
             case 'getQingmeiActivity': {
                 const qingmei = require('../services/qingmei-activity');
                 result = await qingmei.getQingmeiActivity();
@@ -2147,8 +2155,11 @@ async function handleApiCall(msg) {
                     && (!connection || connection !== service.calendarConnection(getWs()))) {
                     throw new Error('账号连接已变化，请重新读取节令状态');
                 }
-                const deps = { isReady: () => loginReady && getWs()?.readyState === 1, getConnection: () => getWs() };
+                const deps = { managed: connection != null,
+                    isReady: () => isRunning && loginReady && getWs()?.readyState === 1, getConnection: () => getWs() };
                 result = method === 'getSolarCalendar' ? await service.getSolarCalendar(deps) : await service.operateSolarCalendar(args[0], args[1] || {}, deps);
+                if (method === 'operateSolarCalendar' && args[0] === 'policy' && result?.ok && unifiedSchedulerRunning)
+                    scheduleUnifiedNextTick();
                 break;
             }
             // S3 萌宠 / 秋祈良愿 / 快乐不独享（getBearActivity/getWishActivity/
@@ -2184,6 +2195,15 @@ async function handleApiCall(msg) {
                     break;
                 }
                 const fertilizerId = fertilizerType === 'normal' ? NORMAL_FERTILIZER_ID : ORGANIC_FERTILIZER_ID;
+                if (Array.isArray(args[0])) {
+                    try {
+                        result = await require('../services/farm-batch').manualFertilize(args[0], fertilizerId);
+                    } finally {
+                        require('../services/farm-land-analyzer').invalidatePanelLandsCache();
+                        require('../services/warehouse').invalidatePanelBagCache();
+                    }
+                    break;
+                }
                 const fertilizerName = fertilizerType === 'normal' ? '普通肥料' : '有机肥料';
                 const landId = Number(args[0]) || 0;
                 if (!landId) {

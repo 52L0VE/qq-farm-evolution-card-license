@@ -9,10 +9,17 @@ const cans = require('./ranch-task-cans');
 
 // 预览和执行使用相同的目标、费用和奖励签名。这里只校验已取得的凭据，不发送请求。
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// 服务端全选不依赖栏舍遍历顺序。保留重复项，显式点选仍核对原始顺序。
+function receiptTargets(plan) {
+  const all = (plan.action === 'harvest' && plan.payload?.op === 1)
+    || (plan.action === 'produce' && plan.payload?.targets?.length === 0);
+  return all && Array.isArray(plan.resultKeys) ? [...plan.resultKeys].sort() : plan.resultKeys || null;
+}
 const planIdentity = plan => digest({ action: plan.action, route: plan.route, payload: plan.payload,
-  costs: plan.costItems, rewards: plan.expectedRewards, targets: plan.resultKeys || null,
+  costs: plan.costItems, rewards: plan.expectedRewards, targets: receiptTargets(plan),
   ...(plan.upgradeTarget && { upgradeTarget: plan.upgradeTarget }), ...(plan.friendOffers && { friendOffers: plan.friendOffers }),
   ...(plan.canTarget && { canTarget: plan.canTarget, bucketId: plan.bucketId, seconds: plan.seconds }),
+  ...(plan.shineTerms && { shineTerms: plan.shineTerms }),
   ...(plan.marketTerms && { marketTerms: plan.marketTerms }),
   ...(plan.taskSale && { taskSale: plan.taskSale }),
   ...(plan.mallGiftDay && { mallGiftDay: plan.mallGiftDay, mallGiftTerms: plan.mallGiftTerms }) });
@@ -32,7 +39,9 @@ function verifyReply(plan, reply, before, after, afterFriend, now) {
   if (Object.hasOwn(cans.ROUTES, plan.action)) return cans.verifyStep(plan, before, reply, after);
   const unknown = message => { throw Object.assign(new Error(message), { code: 'RANCH_RESULT_UNKNOWN' }); };
   let rewards = []; let costs = plan.costItems; let completed = plan.count; let stealReceipt;
-  if (plan.action === 'exchange') {
+  if (plan.shineTerms) {
+    rewards = require('./ranch-shine').verify(plan, reply, after, now, sameItems, unknown);
+  } else if (plan.action === 'exchange') {
     if (!market.verifyCard(plan, reply.card) || !sameItems(reply.awards, plan.expectedRewards))
       unknown('集市回执与本轮商品、数量或限购不符，本轮不再兑换该物品');
     rewards = reply.awards;
@@ -83,12 +92,13 @@ function verifyReply(plan, reply, before, after, afterFriend, now) {
     if (plan.action === 'place') {
       const target = plan.payload.items[0];
       const prior = before.cells.facilities.find(row => String(row.instance_id) === target.ranch_inst_id)?.ranch;
-      if (target.giant_cub_item_id) {
+      const special = target.giant_cub_item_id || target.shine_cub_item_id;
+      if (special) {
         const debits = reply.op_results.flatMap(row => row.costs || []);
-        const ordinary = String(model.cubAnimal(target.giant_cub_item_id).cub_item_id);
+        const ordinary = String(model.cubAnimal(special).cub_item_id);
         if (!after || (debits.length && !sameItems(debits, plan.costItems))
           || model.balance(before.bag, ordinary).total !== model.balance(after.bag, ordinary).total)
-          unknown('巨大幼崽扣除未确认，请核对普通与巨大幼崽库存');
+          unknown('特殊幼崽扣除未确认，请核对普通与特殊幼崽库存');
       }
       const current = after?.cells.facilities.find(row => String(row.instance_id) === target.ranch_inst_id)?.ranch;
       for (const row of reply.op_results) {
@@ -97,6 +107,16 @@ function verifyReply(plan, reply, before, after, afterFriend, now) {
           || !animal || String(animal.animal_id) !== target.animal_id
           || prior?.animals.some(value => String(value.animal_inst_id) === String(row.target_id)))
           unknown('放养回执与新增动物或目标栏舍不匹配，请核对结果');
+        if (target.shine_cub_item_id && animal.mutation?.mutation_type !== 2) {
+          // 幼年期可暂时返回 0。仅接受空位中的新幼崽，下面还会逐笔核对闪耀幼崽实扣。
+          const baby = animal.mutation?.mutation_type === 0 && animal.stage === 1
+            && animal.slot_index > 0 && Number(animal.grow_ready_at_ms) > now
+            && String(model.cubAnimal(target.shine_cub_item_id)?.id) === target.animal_id
+            && current.animals.length === prior.animals.length + plan.count
+            && !prior.animals.some(old => old.slot_index === animal.slot_index)
+            && current.animals.filter(other => other.slot_index === animal.slot_index).length === 1;
+          if (!baby) unknown('新入栏动物的闪耀状态未确认，请核对栏舍与幼崽库存');
+        }
         if (target.giant_cub_item_id && animal.mutation?.mutation_type !== 1)
           unknown('新增动物的巨大化状态未确认，请核对栏舍与幼崽库存');
       }
@@ -121,18 +141,18 @@ function verifyReply(plan, reply, before, after, afterFriend, now) {
       catch { /* Missing cost evidence must not undo a confirmed game result. */ }
     }
   }
-  if (['place', 'addGrass', 'upgrade', 'exchange'].includes(plan.action)) {
+  if (['place', 'addGrass', 'upgrade', 'exchange', 'research'].includes(plan.action)) {
     if (!after) unknown('写入已回复，但新库存未能读取，请刷新核对');
     for (const cost of plan.costItems) if (BigInt(model.balance(before.bag, cost.id).total) - BigInt(model.balance(after.bag, cost.id).total) !== BigInt(cost.count))
       unknown('库存变化与本次费用未匹配，请核对结果');
   }
-  if (plan.action === 'exchange') {
+  if (plan.action === 'exchange' || plan.action === 'research') {
     for (const reward of plan.expectedRewards) {
       if (BigInt(model.balance(after.bag, reward.id).total) - BigInt(model.balance(before.bag, reward.id).total) !== BigInt(reward.count))
-        unknown('集市奖励未能在牧场库存中核对，本轮保留兑换记录');
+        unknown('奖励未能在牧场库存中核对，已保留本次操作记录');
     }
   }
-  const success = { upgrade: '已开始升级，到时可在设施卡完成升级', completeUpgrade: '设施升级已完成' };
+  const success = { activateLab: '培育所已启用', research: '已核对培育消耗，闪耀幼崽已入库', displayShine: '装扮已放置', upgrade: '已开始升级，到时可在设施卡完成升级', completeUpgrade: '设施升级已完成' };
   const partial = (completed < plan.count && plan.action !== 'cleanFriend') || stealReceipt?.valid === false;
   return { outcome: partial ? 'partial' : 'confirmed', completed, requested: plan.count, ...(stealReceipt && { stealReceipt }),
     ...(partial && ['harvest', 'produce', 'clean'].includes(plan.action) && { verifiedKeys: reply.op_results.map(row => `${row.facility_inst_id}:${row.kind}:${row.target_id}`) }),

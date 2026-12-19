@@ -7,17 +7,20 @@ assert.equal(path.dirname(prefix), fs.realpathSync(os.tmpdir()));
 const temporary = fs.mkdtempSync(prefix); process.env.FARM_DATA_DIR = temporary;
 const proto = require('../src/utils/proto');
 const config = require('../src/config/gameConfig');
-const sources = ['manual-commerce.js', 'mall.js', 'farm-api.js', 'warehouse.js', 'commerce-ledger.js', 'bag-sale.js', 'dog-feeding.js', 'bag-reader.js'].map(name => path.resolve(__dirname, '../src/services', name));
+const sources = ['manual-commerce.js', 'mall.js', 'farm-api.js', 'warehouse.js', 'commerce-ledger.js', 'bag-sale.js', 'dog-feeding.js', 'bag-reader.js', 'mall-orders.js'].map(name => path.resolve(__dirname, '../src/services', name));
 const before = sources.map(file => [file, fs.readFileSync(file), fs.statSync(file).mode]);
+// Keep routine commerce fixtures outside the last 30 seconds of the Beijing day.
+// Each isolated VM gets its own clock, without freezing the runner or other tests.
+const commerceTime = Date.parse('2026-12-19T12:00:00+08:00');
 function evaluate(file, mocks, env, bridge) {
   const mod = { exports: {} }; const original = createRequire(file);
-  vm.compileFunction(fs.readFileSync(file, 'utf8'), ['require', 'module', 'exports', 'process', 'globalThis'])(
-    name => Object.hasOwn(mocks, name) ? mocks[name] : original(name), mod, mod.exports, { env }, bridge);
+  vm.compileFunction(fs.readFileSync(file, 'utf8'), ['require', 'module', 'exports', 'process', 'globalThis', 'Date'])(
+    name => Object.hasOwn(mocks, name) ? mocks[name] : original(name), mod, mod.exports, { env }, bridge, bridge.Clock);
   return mod.exports;
 }
 function varint(value) { let n = BigInt(value); const bytes = []; do { const b = Number(n & 127n); n >>= 7n; bytes.push(b | (n ? 128 : 0)); } while (n); return bytes; }
 function itemBytes(id, count) { return Buffer.from([8, ...varint(id), 16, ...varint(count)]); }
-function fixture() {
+function fixture(now = commerceTime) {
   const dir = fs.mkdtempSync(path.join(temporary, 'case-')); assert.equal(path.dirname(dir), temporary);
   const state = { dir, connected: true, ws: {}, epoch: 1, sends: [], failWrite: false, readGate: null, writeGate: null,
     error: null, badReply: false, wallet: { gid: 123, level: 10, gold: '100000', coupon: '100000', diamond: '100000', goldBean: '100000' },
@@ -25,7 +28,7 @@ function fixture() {
     shopGoods: { id: '7', item_id: '20001', item_count: '1', price: '5', limit_count: '10', bought_num: '0', unlocked: true, conds: [{ type: 1, param: '1' }] },
     bag: [{ id: '40001', uid: '9007199254740993', count: '10' }] };
   const env = { ...process.env, FARM_SESSION_BUSINESS: '', FARM_DATA_DIR: dir, FARM_ACCOUNT_ID: 'synthetic-commerce' };
-  const bridge = { __farmSessionBridge: { readFacts: () => ({ game: { connectionEpoch: state.epoch, loginEpoch: 1 } }) } };
+  const bridge = { Clock: class extends Date { static now() { return now; } }, __farmSessionBridge: { readFacts: () => ({ game: { connectionEpoch: state.epoch, loginEpoch: 1 } }) } };
   const network = { getWs: () => state.ws, isConnected: () => state.connected, getUserState: () => state.wallet, networkEvents: new EventEmitter(),
     sendMsgAsync: async (service, method, body) => {
       const { types } = proto;
@@ -65,6 +68,7 @@ function fixture() {
     '../config/runtime-paths': { getDataDir: () => dir } };
   const fakeFs = new Proxy(fs, { get(target, key) { if (key === 'renameSync') return (...args) => { assert.ok(path.resolve(args[0]).startsWith(dir + path.sep)); if (state.failWrite) throw new Error('synthetic persistence failure'); return fs.renameSync(...args); }; return target[key]; } });
   const scoped = { ...mocks, 'node:fs': fakeFs };
+  scoped['./mall-orders'] = evaluate(sources[8], scoped, env, bridge);
   function loadCommerce() {
     scoped['./commerce-ledger'] = evaluate(sources[4], scoped, env, bridge);
     scoped['./bag-sale'] = evaluate(sources[5], scoped, env, bridge);
@@ -174,7 +178,7 @@ test('default decoded goods preserve proto omitted enabled semantics and strict 
   const f = fixture(); delete f.state.goods.enabled;
   const entry = f.mall.buildMallGoodsPanelEntry(proto.types.MallGoods.decode(proto.types.MallGoods.encode(proto.types.MallGoods.create(f.state.goods)).finish()), 0);
   assert.equal(entry.enabled, true); assert.equal(entry.zone, 'packages');
-  f.state.goods.end_time = Math.floor(Date.now() / 1000);
+  f.state.goods.end_time = Math.floor(commerceTime / 1000);
   assert.equal(f.mall.buildMallGoodsPanelEntry(f.state.goods, 0).expired, true);
 });
 
@@ -232,6 +236,18 @@ test('verified free goods with proto3 omitted zero price remain usable and respe
   delete f.state.wallet.coupon;
   const request = { ...f.mallRequest(), count: '1' };
   await f.manual.guardedMallPurchase(request); assert.equal(f.writes().length, 1);
+});
+
+test('每日福利在北京时间午夜前 30 秒暂停，跨日按新额度确认', async () => {
+  for (const [delta, paused] of [[-31000, false], [-30000, true], [-1, true], [0, false]]) {
+    const f = fixture(Date.parse('2026-12-20T00:00:00+08:00') + delta);
+    f.state.goods = { goods_id: 1001, name: '每日福利', is_free: true, price: Buffer.alloc(0),
+      item_ids: [itemBytes(80001, 1)], limit: Buffer.from([8, 1, 24, 1]) };
+    const order = f.manual.guardedMallPurchase({ ...f.mallRequest(), count: '1' });
+    if (paused) await assert.rejects(order, { code: 'COMMERCE_PAUSED' });
+    else await order;
+    assert.equal(f.writes().length, paused ? 0 : 1);
+  }
 });
 
 test('confirmed manual sales retain existing operation statistics without counting an idempotent receipt twice', async () => {
@@ -346,7 +362,7 @@ test('manual and automatic gift claims share the same lock and durable daily rec
   assert.equal(f.writes().length, 1);
 });
 test('unsafe goods and unavailable quotas never trigger an automatic or manual gift write', async () => {
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(commerceTime / 1000);
   for (const fields of [
     { price: itemBytes(1002, 1) }, { price: Buffer.from([8]) }, { is_free: false }, { is_owned: true },
     { item_ids: [] }, { item_ids: [Buffer.from([8, 1])] }, { goods_id: 199988 },
@@ -444,7 +460,7 @@ test('fertilizer orders only spend confirmed coupons on the intended packs, with
     if (mode === 'swap') s.goods.item_ids = [itemBytes(6011, 2)];
     if (mode === 'duplicate') s.list = [s.goods, s.goods];
     if (mode === 'limit') s.goods.limit = Buffer.from([8, 1, 16, 1, 24, 1]);
-    if (mode === 'expired') s.goods.end_time = Math.floor(Date.now() / 1000) - 1;
+    if (mode === 'expired') s.goods.end_time = Math.floor(commerceTime / 1000) - 1;
     s.wallet.ticket = 10000;
     assert.equal(await f.mall.autoBuyFertilizer(true, mode === 'type' ? 'any' : 'organic', mode === 'count' ? -1 : 1, { automatic: mode === 'flag' }), 0, mode);
     assert.equal(f.writes().length, 0, mode);
@@ -476,7 +492,7 @@ test('fertilizer rechecks the connection and setting after the catalogue read', 
   }
 });
 test('missing daily offers do not close the day for later confirmed gifts', async () => {
-  for (const fields of [{ is_free: false }, { end_time: Math.floor(Date.now() / 1000) - 5 }, { share: { share_only: true } }]) {
+  for (const fields of [{ is_free: false }, { end_time: Math.floor(commerceTime / 1000) - 5 }, { share: { share_only: true } }]) {
     const f = fixture();
     f.state.goods = dailyGift(fields);
     assert.equal(await f.mall.buyFreeGifts(), 0);
@@ -705,4 +721,89 @@ test('手动种子面板合并道具店的牧草并在同一分区复价，保�
     assert.deepEqual(reads, [2, 4, 4]);
     assert.equal(f.writes().length, mode === 'confirmed' || mode.startsWith('wrong') ? 1 : 0);
   }
+});
+
+function plumBundle(id, bought = 0) {
+  const coupon = id === 10007;
+  return { goods_id: id, product_type: 1, enabled: true, is_limited: true, end_time: 1798127999,
+    price: itemBytes(coupon ? 1002 : 1004, 60), item_ids: [itemBytes(20017, 12)],
+    limit: Buffer.from([8, coupon ? 1 : 4, 16, bought, 24, coupon ? 1 : 6]) };
+}
+
+test('本期限购种子只来自特惠，点券与钻石用各自钱包，确认时按原分区和份数复核', async () => {
+  const { classifyMallGoods } = require('../src/controllers/admin-mall-routes');
+  for (const id of [10007, 10008]) {
+    const f = fixture();
+    const coupon = id === 10007;
+    f.state.goods = plumBundle(id, coupon ? 0 : 4);
+    f.state.featured = [f.state.goods];
+    f.state.list = [plumBundle(id, coupon ? 1 : 6)];
+    const data = await f.mall.getMallCatalogForPanel();
+    assert.equal(data.zones.packages.length + data.zones.unknown.length, 0);
+    assert.equal(data.zones.featured.length, 1);
+    const row = data.zones.featured[0];
+    assert.equal(row.zone, classifyMallGoods(id).zone);
+    assert.equal(row.activity, 'blackPlum');
+    assert.equal(row.limit.remainingDec, coupon ? '1' : '2');
+    assert.equal(row.price.currencyId, coupon ? 1002 : 1004);
+    assert.equal(row.items[0].countDec, '12');
+    assert.equal(f.writes().length, 0);
+    const request = { ...f.mallRequest(), count: row.limit.remainingDec };
+    const cash = coupon ? 'coupon' : 'diamond';
+    f.state.wallet[cash] = coupon ? '59' : '119';
+    await assert.rejects(f.manual.guardedMallPurchase(request));
+    f.state.wallet[cash] = '120';
+    await assert.rejects(f.manual.guardedMallPurchase({ ...request, count: '3' }));
+    assert.equal(f.writes().length, 0);
+    f.state.reply = req => ({ goods_id: req.goods_id, count: 1, reward_items: [itemBytes(20017, coupon ? 12 : 24)] });
+    await f.manual.guardedMallPurchase(request);
+    await f.manual.guardedMallPurchase(request);
+    assert.equal(f.writes().length, 1);
+    assert.equal(String(proto.types.PurchaseRequest.decode(f.writes()[0].body).goods_id), String(id));
+    const reads = f.state.sends.filter(x => x.method === 'GetMallListBySlotType');
+    assert.ok(reads.slice(1).every(x => proto.types.GetMallListBySlotTypeRequest.decode(x.body).slot_type === 5));
+  }
+});
+
+test('黑布林活动礼包跨期、下架、分区错误、付费条件变化或库存返回异常都不发购买', async () => {
+  const f = fixture();
+  f.state.goods = plumBundle(10007);
+  const request = { ...f.mallRequest(), count: '1' };
+  assert.deepEqual((await f.mall.getMallCatalogForPanel()).zones.featured, []);
+  const goods = plumBundle(10007);
+  for (const change of [null, { end_time: 0 }, { end_time: 1798214399 }, { product_type: 0 },
+    { price: itemBytes(1004, 60) }, { price: itemBytes(1002, 61) }, { limit: Buffer.from([8, 4, 24, 1]) },
+    { is_free: true }, { item_ids: [itemBytes(20017, 1)] }, { item_ids: [itemBytes(20016, 12)] },
+    { limit: Buffer.from([8, 1, 16, 1, 24, 1]) }, { price: Buffer.alloc(0) }, { limit: Buffer.alloc(0) }]) {
+    f.state.featured = change ? [{ ...goods, ...change }] : [];
+    await assert.rejects(f.manual.guardedMallPurchase(request));
+  }
+  assert.equal(f.writes().length, 0);
+  for (const sec of [1797573599, 1798128000]) {
+    const old = fixture(sec * 1000);
+    old.state.goods = goods;
+    old.state.featured = [goods];
+    await assert.rejects(old.manual.guardedMallPurchase({ ...old.mallRequest(), count: '1' }));
+    assert.equal(old.writes().length, 0);
+  }
+});
+
+test('发疯大葱特惠独立按周限购，不混入种子，不因读取而购买或互动', async () => {
+  const f = fixture();
+  f.state.list = [];
+  f.state.goods = { goods_id: 10006, product_type: 1, enabled: true, is_limited: true,
+    price: itemBytes(1004, 6), item_ids: [itemBytes(6012, 1)], limit: Buffer.from([8, 2, 16, 49, 24, 50]) };
+  f.state.featured = [f.state.goods];
+  const row = (await f.mall.getMallCatalogForPanel()).zones.featured[0];
+  assert.equal(row.limit.remainingDec, '1');
+  assert.equal(row.activity, undefined);
+  assert.equal(row.invalidReason, null);
+  assert.equal(row.price.amountDec, '6');
+  const request = { ...f.mallRequest(), count: '1' };
+  f.state.featured = [{ ...f.state.goods, price: itemBytes(1004, 60) }];
+  await assert.rejects(f.manual.guardedMallPurchase(request));
+  assert.equal(f.writes().length, 0);
+  f.state.featured = [f.state.goods];
+  await f.manual.guardedMallPurchase(request);
+  assert.equal(f.writes().length, 1);
 });

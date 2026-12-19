@@ -45,7 +45,7 @@ let lastNextMatureDueAtMs = 0;
 let lastNextMatureLandIds = [];
 let ownMatureSchedule = new Map();
 let ownHarvestInFlight = null;
-const HARVEST_CAPACITY_RETRY_MS = 120_000;
+const { HARVEST_CAPACITY_RETRY_MS, isHarvestCapacityRejection } = require('./harvest-capacity');
 const { linkedHarvest } = require('./linked-harvest');
 const newOwnQuietState = () => ({ initialized: false, pending: [], retryAt: 0, attempts: 0,
   harvestCrops: {}, capacityRetries: {},
@@ -277,12 +277,6 @@ function reconcileOwnMaturityAfterHarvest(landIds, harvestReply) {
     updateOwnMaturitySchedule(replyLands, analyzeLands(replyLands, false), { futureOnly: true });
   }
   publishOwnMaturitySchedule('harvest_reply');
-}
-
-function isHarvestCapacityRejection(error) {
-  return error?.isServerBusinessError === true && error.serverErrorCode === 1003001
-    && error.isGovernedRejection !== true && error.unknown !== true
-    && /^(?:[\w.]+\.Harvest 错误: code=1003001 )?仓库已满[，,]请及时清理[。！!]?$/u.test(String(error.message || '').trim());
 }
 
 function capacityRetryActive(id, now) {
@@ -819,6 +813,20 @@ function getNextMatureInMs() {
   return due ? Math.max(0, due - Date.now()) : 0;
 }
 
+// 复用账号自己的成熟日程。页面查询不会拉取地块或改变收获优先级。
+function getCropProgress(plantId) {
+  if (!farmLoopRunning || !Number.isSafeInteger(plantId) || plantId <= 0
+    || (!ownQuietState.initialized && !ownMatureSchedule.size)) return null;
+  let count = 0;
+  let nextAt = null;
+  for (const [id, sec] of ownMatureSchedule) {
+    if (ownQuietState.harvestCrops[id]?.plantId !== plantId || !Number.isSafeInteger(sec) || sec <= 0) continue;
+    count++;
+    if (nextAt === null || sec < nextAt) nextAt = sec;
+  }
+  return { count, nextAt };
+}
+
 // Display crop maturity only. Discovery, capacity and retry timers are not harvests.
 function getHarvestRemainSec() {
   let next = Infinity;
@@ -852,8 +860,29 @@ function startFarmCheckLoop(options = {}) {
   farmLoopRunning = true;
   shouldRefresh2x2Plan = true;
   networkEvents.on('landsChanged', onLandsChangedPush);
+  networkEvents.on('ownFertilized', onFertilized);
   if (!externalSchedulerMode) scheduleNextFarmCheck(1000); // 1 秒后首次检查
   startFertilizerBuyCheckTimer();
+}
+
+// A fertilizer acknowledgement is a partial snapshot. It need not trigger
+// LandsNotify, and it must not replace the deadlines of untouched plots.
+function onFertilized(updates) {
+  if (!farmLoopRunning || !isAutomationOn('farm') || !isAutomationOn('harvest')) return;
+  const lands = updates.filter(land => {
+    const known = ownQuietState.harvestCrops[toNum(land.id)];
+    return land.unlocked && land.plant?.phases?.length && toNum(land.plant.id) > 0
+      && (!known || (known.plantId === toNum(land.plant.id)
+        && (known.season == null || known.season === toNum(land.plant.season))));
+  });
+  if (!lands.length) return;
+  const analysis = analyzeLands(lands, false);
+  const dated = new Set([...analysis.harvestable, ...analysis.matureSchedule.map(item => toNum(item.landId))]);
+  const valid = lands.filter(land => dated.has(toNum(land.id)));
+  if (!valid.length) return;
+  updateOwnMaturitySchedule(valid, analysis);
+  rememberOwnLands(valid);
+  publishOwnMaturitySchedule('fertilizer_reply');
 }
 
 /** 收到地块变化推送时的响应 */
@@ -890,6 +919,7 @@ function stopFarmCheckLoop() {
   externalSchedulerMode = false;
   farmScheduler.clearAll();
   networkEvents.removeListener('landsChanged', onLandsChangedPush);
+  networkEvents.removeListener('ownFertilized', onFertilized);
   stopFertilizerBuyCheckTimer();
 }
 
@@ -909,6 +939,7 @@ module.exports = {
   getNextMatureInMs,
   getNextMatureDueAtMs,
   getHarvestRemainSec,
+  getCropProgress,
   serverMatureSecToLocalMs,
   startFarmCheckLoop,
   stopFarmCheckLoop,
@@ -929,7 +960,10 @@ async function onFarmPushTimer() {
   if (!isCheckingFarm && getPauseRemainMs(process.env.FARM_ACCOUNT_ID || '') <= 0) await checkFarm({ fromPush: true });
 }
 function bindFarmSessionState() {
-  if (farmLoopRunning) networkEvents.on('landsChanged', onLandsChangedPush);
+  if (farmLoopRunning) {
+    networkEvents.on('landsChanged', onLandsChangedPush);
+    networkEvents.on('ownFertilized', onFertilized);
+  }
   farmScheduler.bindTimeoutTask('farm_check_loop', onFarmLoopTimer);
   farmScheduler.bindTimeoutTask('farm_push_check', onFarmPushTimer);
 }

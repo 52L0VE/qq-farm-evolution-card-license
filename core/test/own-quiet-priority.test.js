@@ -42,6 +42,7 @@ function harness({ initial = [growing(1, base)], snapshot, multiSeason = false, 
         lands = lands.map(land => ids.includes(land.id) ? { ...land, ...(seasonOf(land.id) ? growing(land.id, now + 60) : dead(land.id)) } : land);
         return { land: lands.filter(land => ids.includes(land.id)) }; },
       farming(ids) { if (!care) throw new Error('unexpected Farming'); calls.push(['Farming', [...ids]]); }, unlockLand() { throw new Error('unexpected unlock'); }, upgradeLand() { throw new Error('unexpected upgrade'); } },
+    './harvest-capacity': require('../src/services/harvest-capacity'),
     './farm-land-analyzer': analyzer,
     './farm-fertilizer': { runFertilizerByConfig: async ids => calls.push(['Fertilize', [...ids]]) },
     './planting-service': { autoPlantEmptyLands: async (deadIds, emptyIds, _lands, options) => {
@@ -529,4 +530,42 @@ test('手动一键务农合并缺水、草和虫的地块，自动跳过草虫�
   ]);
   assert.ok(manual.actions.includes('一键务农草2/虫2/水2'));
   assert.ok(automatic.actions.includes('一键务农水2'));
+});
+
+test('施肥回执提前唤醒抢收且保留其他地块，换季和不完整回执不覆盖原日程', async () => {
+  const h = harness({ initial: [growing(1, base + 7200), growing(2, base + 3600), growing(3, base + 7200)] });
+  await h.strike();
+  assert.equal(h.farm.getNextMatureDueAtMs(), (base + 3600) * 1000);
+  const events = [];
+  h.events.on('ownMaturityChanged', e => events.push(e));
+  h.events.emit('ownFertilized', [growing(1, base + 1800), growing(3, base + 1800)]);
+  assert.equal(h.farm.getNextMatureDueAtMs(), (base + 1800) * 1000);
+  assert.deepEqual(Array.from(events.at(-1).landIds), [1, 3]);
+  const nextSeason = growing(1, base + 15);
+  nextSeason.plant.season = 2;
+  h.events.emit('ownFertilized', [nextSeason, empty(3)]);
+  assert.equal(h.farm.getNextMatureDueAtMs(), (base + 1800) * 1000);
+  h.events.emit('landsChanged', [empty(1), empty(3)]);
+  assert.equal(h.farm.getNextMatureDueAtMs(), (base + 3600) * 1000);
+  h.farm.stopFarmCheckLoop();
+  assert.equal(h.events.listenerCount('ownFertilized'), 0);
+});
+
+test('活动进度只汇总本账号目标作物，跟随施肥和收获更新，不触发额外读地', async () => {
+  const other = growing(2, base + 600);
+  other.plant.id = 1002;
+  const h = harness({ initial: [growing(1, base + 7200), other, growing(3, base + 3600)] });
+  await h.strike();
+  const peek = id => JSON.parse(JSON.stringify(h.farm.getCropProgress(id)));
+  const before = h.calls.length;
+  assert.deepEqual(peek(1001), { count: 2, nextAt: base + 3600 });
+  assert.deepEqual(peek(3003), { count: 0, nextAt: null });
+  assert.equal(peek(0), null);
+  assert.equal(h.calls.length, before);
+  h.events.emit('ownFertilized', [growing(1, base + 1800)]);
+  assert.deepEqual(peek(1001), { count: 2, nextAt: base + 1800 });
+  h.events.emit('landsChanged', [empty(1), empty(3)]);
+  assert.deepEqual(peek(1001), { count: 0, nextAt: null });
+  h.farm.stopFarmCheckLoop();
+  assert.equal(peek(1002), null);
 });

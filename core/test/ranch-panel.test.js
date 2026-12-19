@@ -34,9 +34,9 @@ test.after(() => {
     assert.equal(fs.existsSync(privateDir), false);
   }
 });
-function fixture(initialPolicy = {}) {
+function fixture(initialPolicy = {}, initialState = state()) {
   const maturities = [];
-  const posts = []; let read = async () => ({ data: { ok: true, data: state() } }); let prepare; let operate; let acknowledge; let cancel;
+  const posts = []; let read = async () => ({ data: { ok: true, data: initialState } }); let prepare; let operate; let acknowledge; let cancel;
   const api = {
     get: async (url, config) => url.endsWith('/automation') ? { data: { ok: true, data: { policy: { ...DEFAULT_POLICY, ...initialPolicy }, targetTypes, revision: 0, friendMaturities: [...maturities] } } } : read(url, config),
     post: async (url, body, config) => {
@@ -69,6 +69,32 @@ const giftState = mallGift => ({ data: { ok: true, data: { ...state(), mallGift 
 const giftQuote = id => ({ data: { ok: true, data: { id, label: '领取牧场每日礼包', count: 1,
   costItems: [], expectedRewards: [giftReward], validForMs: 60000 } } });
 const giftBadge = root => h.findAll(root, node => node.props['aria-label'] === '可领取').length;
+
+test('decoded ranch mutations keep the species name and render one label per animal without writes', async () => {
+  const codec = require('../src/services/ranch-codec');
+  const { normalizeState } = require('../src/services/ranch-model');
+  const decode = (message, value) => codec.decode(message, codec.encode(message, value));
+  const animals = [undefined, 0, 1, 2, 9].map((type, index) => ({
+    animal_inst_id: index + 1, ranch_inst_id: 11, animal_id: 60002, slot_index: index + 1, can_harvest: true,
+    ...(type === undefined ? {} : { mutation: { mutation_type: type } }),
+  }));
+  const snapshot = normalizeState({
+    bag: decode('GetBagReply', { global_scene_id: 2 }),
+    cells: decode('AllCellsReply', { facilities: [{
+      instance_id: 11, facility_id: 6001002, module_type: 6, state: 1, level: 2, capacity: 5,
+      ranch: { ranch_inst_id: 11, capacity: 5, animal_count: 5, animals },
+    }] }),
+  });
+  const expected = ['鸭', '鸭', '巨大鸭', '闪耀鸭', '鸭'];
+  assert.deepEqual(snapshot.animals.map(animal => animal.name), expected);
+  const { root, posts } = fixture({}, snapshot);
+  await h.flush();
+  const labels = h.findAll(root, node => node.tag === 'span' && expected.includes(h.textOf(node)));
+  assert.deepEqual(labels.map(h.textOf), expected);
+  assert.match(h.textOf(labels[3].parent), /^闪耀鸭/);
+  assert.equal((h.textOf(labels[3].parent).match(/闪耀/g) || []).length, 1);
+  assert.deepEqual(posts, []);
+});
 
 test('the ranch tab distinguishes balances, progress and daily receipts, including zero, max level and a missing snapshot', () => {
   assert.match(fs.readFileSync(path.join(h.WEB, 'src/views/Ranch.vue'), 'utf8'), /<RanchStats :snapshot="snapshot"/);
@@ -1839,4 +1865,132 @@ test('旧罐头设置在面板中只选择原桶并保留原有时长和库存�
   const rule = f.posts.at(-1).body;
   assert.deepEqual([...rule.canBucketIds], ['7004']);
   assert.deepEqual([rule.canOrganicReserveMinutes, rule.canOrganicRefillReserve], [17, 3]);
+});
+
+test('shine overview explains missing materials and recommends a coupon-free draft without operating the ranch', async () => {
+  const f = fixture({ shineCouponLimit: 9 });
+  await h.flush();
+  f.store.state = { ...state(), level: 26, shine: {
+    unlocked: true, gifts: '2', remaining: { pine: 2, pineTotal: 3, coupons: 3 },
+    animals: [{ animalId: '60002', itemId: '67002', name: '鸭', source: '1008', price: 1000, tickets: 1080,
+      affordable: false, missing: [{ count: '78', name: '松果' }, { count: '2', name: '金券' }] }],
+  } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text, /闪耀鸭幼崽/);
+  assert.match(text, /还差78松果、2金券/);
+  assert.match(text, /背包内的闪耀礼包×2/);
+  assert.ok(button(f.root, '配置闪耀托管'));
+  h.click(button(f.root, '使用不花点券的推荐设置'));
+  await h.flush();
+  assert.equal(f.posts.length, 0);
+  h.findAll(f.root, node => node.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await h.flush();
+  assert.deepEqual(f.posts.map(p => p.url), ['/api/ranch/automation']);
+  const { body } = f.posts[0];
+  for (const key of ['enabled', 'shineResearch', 'shineRaise', 'shineDisplay', 'harvest', 'produce'])
+    assert.equal(body[key], true, key);
+  assert.equal(body.shineCouponLimit, 0);
+  assert.ok(body.shinePineLimit > 0 && body.shineTicketLimit > 0);
+});
+
+test('闪耀卡按幼崽来源显示北京时间，生产只预览就绪的闪耀目标', async () => {
+  const f = fixture();
+  await h.flush();
+  const animals = [
+    { id: 1, ranchId: '11', name: '闪耀鸭', stage: 1, mutation: { mutation_type: 0 }, shineCubId: '67002', infantReadyAtMs: '1797708122590' },
+    { id: 2, ranchId: '11', name: '闪耀鹅', canProduce: true, mutation: { mutation_type: 2 } },
+    { id: 3, ranchId: '11', name: '鸡', canProduce: true },
+  ];
+  f.store.state = { ...state(), level: 26, animals, serverTime: 1797704534000, shine: { unlocked: true, animals: [] } };
+  f.store.view = 'shine';
+  await h.flush();
+  assert.match(h.textOf(f.root).replace(/\s+/g, ''), /在养闪耀2.*闪耀鸭幼崽期·03:22进入成长期/);
+  assert.equal(f.posts.length, 0);
+  h.click(button(f.root, '开始生产 × 1'));
+  await h.flush();
+  assert.deepEqual(f.posts.map(row => row.url), ['/api/ranch/prepare']);
+  assert.deepEqual(f.posts[0].body, { action: 'produce', input: { targets: [{ ranchId: '11', animalId: 2 }] } });
+});
+
+test('闪耀卡只在有干净空位时预览放养，空位货架待收时先说明收获范围', async () => {
+  const f = fixture();
+  await h.flush();
+  const cubs = [{ id: '67002', name: '闪耀鸭幼崽', shineCub: true, count: '1', husbandryType: 1 }];
+  const ranch = { capacity: 2, count: 1, husbandryType: 1, openSlots: 0, animals: [], shelves: [{ slot: 2, canCollect: true }], hazards: [] };
+  f.store.state = { ...state(), level: 26, cubs, facilities: [{ id: '11', active: true, ranch }], shine: { unlocked: true, animals: [] } };
+  f.store.view = 'shine';
+  await h.flush();
+  assert.ok(button(f.root, '收获全部动物与货架 × 1'));
+  assert.equal(button(f.root, '放养闪耀鸭幼崽'), undefined);
+  f.store.state = { ...f.store.state, facilities: [{ id: '12', active: true, ranch: { ...ranch, openSlots: 1, shelves: [] } }] };
+  await h.flush();
+  h.click(button(f.root, '放养闪耀鸭幼崽 × 1'));
+  await h.flush();
+  assert.deepEqual(f.posts.map(row => row.body), [{ action: 'place', input: { itemId: '67002', ranchId: '12', count: 1 } }]);
+});
+
+test('闪耀卡按窝舍和槽位匹配货架，明确整场范围并只预览一次', async () => {
+  const f = fixture();
+  await h.flush();
+  const animals = [
+    { id: 1, ranchId: '11', slot: 1, name: '闪耀鸭', animalId: '60002', shineCubId: '67002', stage: 3, produceCount: 1, maxProduceCount: 2, producing: true },
+    { id: 2, ranchId: '12', slot: 1, name: '鹅', canHarvest: true },
+  ];
+  const facility = (id, name, canCollect) => ({ id, active: true, ranch: { capacity: 2, count: 1, husbandryType: 1,
+    shelves: [{ slot: 1, canCollect, products: [{ name, count: '31' }] }], hazards: [], animals: [] } });
+  f.store.state = { ...state(), level: 26, animals, facilities: [facility('11', '鸭蛋', false), facility('12', '鹅蛋', true)],
+    shine: { unlocked: true, animals: [] } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.doesNotMatch(text(), /货架可收|收获全部动物与货架|鹅蛋/);
+  assert.match(text(), /生产1\/2/);
+  f.store.state.facilities[0].ranch.shelves[0].canCollect = true;
+  await h.flush();
+  assert.match(text(), /货架可收.*鸭蛋×31/);
+  assert.doesNotMatch(text(), /鹅蛋/);
+  assert.match(text(), /其他2个目标/);
+  assert.equal(f.posts.length, 0);
+  h.click(button(f.root, '收获全部动物与货架 × 3'));
+  await h.flush();
+  assert.deepEqual(f.posts.map(row => row.url), ['/api/ranch/prepare']);
+  assert.deepEqual(f.posts[0].body, { action: 'harvest', input: { all: true } });
+});
+
+test('闪耀装扮放置后展示实有数量，不把背包礼包算成待收货架或重新要求培育', async () => {
+  const f = fixture();
+  await h.flush();
+  f.store.state = { ...state(), animals: [], level: 26, shine: { unlocked: true, animals: [], gifts: '2', display: {
+    used: 1, limit: 3, effects: [], entries: [{ animalId: '60002', name: '闪耀鸭', slot: 1, score: 80 }], available: [] } } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text, /已放置1件闪耀装扮/);
+  assert.match(text, /背包内的闪耀礼包×2/);
+  assert.doesNotMatch(text, /在培育所获得幼崽|货架可收|领取闪耀礼包/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('闪耀装扮预览遵守托管目标和空位，跳过更高分的其他加成', async () => {
+  const f = fixture({ shineColor: 2 });
+  await h.flush();
+  const available = [
+    { name: '闪耀鹅', uid: '5', known: true, slot: 0, color: 1, effect: '金券收益', score: 95 },
+    { name: '闪耀鸭', uid: '9007199254740995', known: true, slot: 0, color: 2, effect: '牧场经验', score: 80 },
+  ];
+  f.store.state = { ...state(), animals: [], level: 26, shine: { unlocked: true, animals: [],
+    display: { used: 3, limit: 3, entries: available, available, effects: [] } } };
+  f.store.view = 'shine';
+  await h.flush();
+  assert.doesNotMatch(h.textOf(f.root), /推荐闪耀/);
+  f.store.state.shine.display.used = 1;
+  await h.flush();
+  assert.match(h.textOf(f.root), /推荐闪耀鸭，可提升牧场经验/);
+  assert.equal(f.posts.length, 0);
+  h.click(button(f.root, '放置闪耀鸭 · 80 分'));
+  await h.flush();
+  assert.deepEqual(f.posts.map(row => row.url), ['/api/ranch/prepare']);
+  assert.deepEqual(f.posts[0].body, { action: 'displayShine', input: { uid: '9007199254740995' } });
 });
