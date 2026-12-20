@@ -18,7 +18,7 @@ message OrnamentAnimal { int64 product = 1; int64 breed = 2; OrnamentGlow glow =
 message OrnamentDetail { repeated OrnamentAnimal animals = 2; }
 message OrnamentProduct { int64 id = 1; int64 uid = 6; OrnamentDetail detail = 11; }
 message OrnamentBox { repeated OrnamentProduct items = 1; }
-message Ornament { int32 slot = 3; int64 uid = 4; int64 item = 5; int64 placed_at_ms = 6; OrnamentBox box = 10; }
+message Ornament { int32 slot = 3; int64 uid = 4; int64 item = 5; int64 placed_at_ms = 6; bytes production = 8; OrnamentBox box = 10; }
 message OrnamentEffect { int32 color = 1; int32 count = 3; int32 value = 7; }
 message Exhibit { int32 kind = 1; repeated Ornament pieces = 2; repeated OrnamentEffect effects = 3; }
 message ExhibitQuery { int32 kind = 2; }
@@ -74,7 +74,40 @@ function placedTime(row) {
   return ms >= Date.UTC(2026, 11, 17, 16) && ms < Date.UTC(2100, 0, 1) ? ms : null;
 }
 
-function exhibit(data) {
+// Production belongs to one placed ornament. It is neither an inventory
+// balance nor a receipt. An unfamiliar timer must not hide the decoration.
+function displayProduction(row, now) {
+  const start = placedTime(row);
+  const bytes = row.production;
+  if (!start || !integer(now) || !(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 64) return null;
+  try {
+    const reader = require('protobufjs/minimal').Reader.create(bytes);
+    const values = new Map();
+    while (reader.pos < reader.len) {
+      const tag = reader.uint32();
+      if (![8, 16, 24, 32].includes(tag) || values.has(tag)) return null;
+      const value = Number(reader.uint64().toString());
+      if (!integer(value)) return null;
+      values.set(tag, value);
+    }
+    const count = values.get(8) ?? 0;
+    const bound = values.get(16);
+    const stamp = values.get(24);
+    const interval = values.get(32);
+    if (!integer(bound) || bound < 2 || bound > 24 || count > bound || ![14400, 14400000].includes(interval))
+      return null;
+    const intervalMs = 14400000;
+    if (!stamp) return count === bound ? { count, nextAt: null, intervalMs } : null;
+    const nextAt = stamp < 1e11 ? stamp * 1000 : stamp;
+    if (!integer(nextAt) || start > now + 60000 || nextAt <= start || nextAt > now + intervalMs + 60000
+      || nextAt < now - 60000) return null;
+    return { count, nextAt, intervalMs };
+  } catch {
+    return null;
+  }
+}
+
+function exhibit(data, now) {
   // The request selects the decor tab (1), which serves the shine panel (3).
   const panels = data?.exhibits?.filter(x => x.kind === 3);
   if (panels?.length !== 1) return null;
@@ -93,7 +126,8 @@ function exhibit(data) {
     const known = !!(breed && uid(row.item) && !(cub && species && cub !== species)
       && row.box.items.length === 1 && row.box.items[0].detail.animals.length === 1
       && effects[color?.id] && integer(color.score) && integer(color.tier));
-    entries.push({ uid: uid(row.uid) ? String(row.uid) : '', itemId: String(row.item), slot: row.slot, name: breed ? '闪耀' + breed.name : '闪耀动物',
+    const production = known && displayProduction(row, now);
+    entries.push({ ...(production && { production }), uid: uid(row.uid) ? String(row.uid) : '', itemId: String(row.item), slot: row.slot, name: breed ? '闪耀' + breed.name : '闪耀动物',
       animalId: breed?.animalId || '', image: cubImage(breed), placedAt: placedTime(row),
       colorName: colors[color?.id] || '', tierName: tiers[color?.tier] || '',
       effect: effects[color?.id] || '', color: color?.id || 0, score: color?.score || 0, tier: color?.tier || 0, known });
@@ -124,7 +158,7 @@ function summarize(raw, level, now, balance) {
   if (lab?.state !== 1) return { unlocked: false,
     activation: lab?.state === 3 ? String(lab.instance_id) : null, eligible: true, site: siteStatus(raw, lab, now) };
   const remaining = raw.lab?.quotas?.length === 1 ? quota(raw.lab.quotas[0], now) : null;
-  const display = exhibit(raw.exhibit);
+  const display = exhibit(raw.exhibit, now);
   const funds = id => BigInt(balance(raw.bag, id, now).available);
   const source = remaining?.pine ? '1008' : remaining?.coupons && remaining.couponPrice ? '1002' : null;
   const price = source === '1008' ? 1000 : remaining?.couponPrice;
@@ -287,6 +321,28 @@ function openSlots(ranch) {
   return Math.max(0, ranch.capacity - ranch.count - ready.size);
 }
 
+function stockStage(state, breed) {
+  if (state.animals.some(row => row.animalId === breed.animalId
+    && (row.shineCubId === breed.itemId || row.mutation?.mutation_type === 2))) return 'raising';
+  return state.cubs.some(row => row.id === breed.itemId && BigInt(row.count) > 0n) ? 'cub' : 'missing';
+}
+
+// A cub, an animal and a decoration are successive stages of the same goal.
+// Locked cubs count as owned, but the placement step must never use them.
+function collection(state) {
+  const display = state.shine?.display;
+  if (!display || display.entries.some(row => !row.known)
+    || state.facilities.some(f => (f.active && f.moduleType === 6 && !f.ranch)
+      || (f.ranch && f.ranch.animals?.length !== f.ranch.count))) return null;
+  const rows = breeds.map(breed => {
+    const pieces = display.entries.filter(row => row.animalId === breed.animalId);
+    const status = pieces.some(row => row.slot) ? 'placed' : pieces.length ? 'stored'
+      : stockStage(state, breed);
+    return { animalId: breed.animalId, name: breed.name, status };
+  });
+  return { rows, count: rows.filter(row => row.status !== 'missing').length };
+}
+
 // Recompute from the live wallet and the same per-day reservations used at dispatch.
 function inspect(policy, state, action, usage = {}) {
   const selected = input => ({ selected: { action, input } });
@@ -311,18 +367,23 @@ function inspect(policy, state, action, usage = {}) {
   }
   if (!data.remaining || data.remaining.resetAt <= state.serverTime + 2500) return { reason: 'shine_refresh' };
   if (!data.remaining.pine && (!data.remaining.coupons || !policy.shineCouponLimit)) return { reason: 'shine_quota' };
+  const collect = policy.shineCollectSet === true;
+  const progress = collect ? collection(state) : null;
+  if (collect && !progress) return { reason: 'shine_collection_unavailable' };
+  if (progress && progress.count === progress.rows.length) return { reason: 'shine_complete' };
   const wallet = id => state.currencies.find(x => x.id === id)?.available;
   const canSpend = (id, amount, limit, reserve) => wallet(id) !== undefined && BigInt(wallet(id)) >= BigInt(amount) + BigInt(reserve)
     && BigInt(usage['research:' + id] || 0) + BigInt(amount) <= BigInt(limit);
   const rows = data.animals.filter(x => x.affordable && (!policy.shineAnimal || x.animalId === policy.shineAnimal)
+    && (!progress || progress.rows.some(row => row.animalId === x.animalId && row.status === 'missing'))
     && canSpend('1007', x.tickets, policy.shineTicketLimit, policy.shineTicketReserve)
     && (x.source === '1008' ? canSpend(x.source, x.price, policy.shinePineLimit, policy.shinePineReserve)
       : x.source === '1002' && canSpend(x.source, x.price, policy.shineCouponLimit, 0)));
   // Fill gaps first, then favour the least expensive eligible breed.
-  const owned = row => state.cubs.some(c => c.id === row.itemId && BigInt(c.count) > 0n)
-    || state.animals.some(a => a.animalId === row.animalId && (a.shineCubId || a.mutation?.mutation_type === 2));
+  const owned = row => stockStage(state, row) !== 'missing';
   const pick = rows.sort((a, b) => Number(owned(a)) - Number(owned(b)) || a.tickets - b.tickets)[0];
-  return pick ? selected({ animalId: pick.animalId, source: pick.source, allowCoupons: pick.source === '1002' })
+  return pick ? selected({ animalId: pick.animalId, source: pick.source, allowCoupons: pick.source === '1002',
+    ...(collect && { collectSet: true }) })
     : { reason: 'shine_budget' };
 }
 
@@ -342,4 +403,4 @@ function allows(policy, state, plan, usage) {
     && plan.costItems[1].id === '1007' && plan.costItems[1].count === String(choice.tickets);
 }
 
-module.exports = { SCHEMA, ROUTES, active, byCub, breeds, summarize, prepare, verify, inspect, allows, refusal, observePlacements, markCub, openSlots };
+module.exports = { SCHEMA, ROUTES, active, byCub, breeds, summarize, collection, prepare, verify, inspect, allows, refusal, observePlacements, markCub, openSlots };

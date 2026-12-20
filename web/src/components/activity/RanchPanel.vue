@@ -282,7 +282,122 @@ async function openFacility(task: any) {
   card?.scrollIntoView({ block: 'center' })
 }
 const animals = computed(() => ranch.state?.animals || [])
+const cubProgress = computed(() => ranch.state?.shop?.shopId === '5' ? ranch.state.shop.unlocks : null)
 const shine = computed(() => ranch.state?.shine)
+const displayNow = ref(0)
+const displayClock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+function productionTime(at: number) {
+  const seconds = Math.ceil((at - displayNow.value) / 1000)
+  if (seconds <= 0)
+    return '本轮已到时'
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(n => String(n).padStart(2, '0')).join(':')
+}
+function displayProgress(production: any) {
+  return Math.min(100, Math.max(0, 100 * (1 - (production.nextAt - displayNow.value) / production.intervalMs))) + '%'
+}
+// Count only server observations. One read covers all slots that just changed.
+// Defer it while the user is confirming an unrelated action or the tab is hidden.
+watch(() => [ranch.state, ranch.view, props.accountId] as const, ([snapshot, view, id], _, onCleanup) => {
+  if (view !== 'shine' || !id || !Number.isSafeInteger(snapshot?.serverTime))
+    return
+  const serverTime = snapshot.serverTime
+  displayNow.value = serverTime
+  const deadlines: number[] = (snapshot.shine?.display?.entries || [])
+    .map((row: any) => row.production?.nextAt).filter((at: number) => Number.isSafeInteger(at) && at > serverTime)
+  if (!deadlines.length)
+    return
+  const receivedAt = performance.now()
+  const first = Math.min(...deadlines)
+  let active = true
+  let requested = false
+  let timer: ReturnType<typeof setTimeout>
+  function tick() {
+    clearTimeout(timer)
+    if (!active || ranch.state !== snapshot || ranch.view !== view || props.accountId !== id
+      || (typeof document !== 'undefined' && document.hidden))
+      return
+    displayNow.value = serverTime + performance.now() - receivedAt
+    const due = displayNow.value >= first + 1500
+    if (due && !requested && !ranch.quote && !ranch.blocked && !ranch.closingQuotes && !ranch.savingAutomation) {
+      requested = true
+      void ranch.refresh('shine')
+    }
+    if (!requested || displayNow.value < Math.max(...deadlines))
+      timer = setTimeout(tick, 1000)
+  }
+  tick()
+  if (typeof document !== 'undefined')
+    document.addEventListener('visibilitychange', tick)
+  onCleanup(() => {
+    active = false
+    clearTimeout(timer)
+    if (typeof document !== 'undefined')
+      document.removeEventListener('visibilitychange', tick)
+  })
+}, { immediate: true })
+const shineStages: Record<string, string> = { missing: '缺少', cub: '幼崽', raising: '在养', stored: '入库', placed: '展示中' }
+const shineCollection = computed(() => shine.value?.collection)
+const collectHint = computed(() => {
+  const settings = ranch.automation?.policy
+  if (!settings?.enabled || !settings.shineResearch || !settings.shineCollectSet)
+    return ''
+  const progress = shineCollection.value
+  if (!progress)
+    return '装扮或在养清单不完整，已暂停补齐并保留材料。'
+  if (progress.count === progress.rows.length)
+    return '四个品种已集齐，自动培育已暂停。'
+  const plan = progress.plan
+  if (plan && plan.revision === ranch.automation?.revision) {
+    const target = shine.value.animals?.find((row: any) => row.animalId === plan.animalId)
+    if (target)
+      return '优先补齐闪耀' + target.name + '，预计使用 ' + target.price + (target.source === '1008' ? ' 松果' : ' 点券') + ' 和 ' + target.tickets + ' 金券。'
+    if (plan.reason === 'shine_budget')
+      return '剩余材料或今日额度不足，保留材料，不重复培育已有品种。'
+    if (plan.reason === 'shine_quota')
+      return '本轮可用培育次数已用完，刷新后自动继续。'
+  }
+  return '按材料和今日额度补齐缺少的品种，集齐后暂停培育。'
+})
+const refreshAtBoundary = ref(false)
+let lastBoundary = 0
+watch(() => props.accountId, () => { lastBoundary = 0 }, { flush: 'sync' })
+watch(() => [props.accountId, ranch.state, ranch.view, ranch.shopId] as const, ([id, state, view, shop], _, onCleanup) => {
+  refreshAtBoundary.value = false
+  const next = state?.shine?.nextChange
+  if (!id || view !== 'shine' || !next || !Number.isSafeInteger(next.at) || next.at <= state.serverTime
+    || !Number.isSafeInteger(next.remainingMs) || next.remainingMs < 0 || next.remainingMs > 7 * 86400000
+    || lastBoundary === next.at)
+    return
+  const generation = viewGeneration
+  refreshAtBoundary.value = true
+  let due = false
+  const check = () => {
+    if (!due || generation !== viewGeneration || props.accountId !== id || ranch.accountId !== id || ranch.state !== state
+      || ranch.view !== view || ranch.shopId !== shop || ranch.blocked || ranch.quote || ranch.savingAutomation
+      || ranch.closingQuotes || ranch.error
+      || selectedBusy.value || (typeof document !== 'undefined' && document.hidden))
+      return
+    due = false
+    lastBoundary = next.at
+    refreshAtBoundary.value = false
+    // A single visible read, without the manual retry loop or any game write.
+    void ranch.refresh(view, shop)
+  }
+  const timer = setTimeout(() => {
+    due = true
+    check()
+  }, next.remainingMs + 2000)
+  const stop = watch(() => [ranch.blocked, ranch.quote, ranch.savingAutomation, selectedBusy.value, ranch.closingQuotes, ranch.error], check)
+  if (typeof document !== 'undefined')
+    document.addEventListener?.('visibilitychange', check)
+  onCleanup(() => {
+    clearTimeout(timer)
+    stop()
+    if (typeof document !== 'undefined')
+      document.removeEventListener?.('visibilitychange', check)
+  })
+}, { immediate: true })
 const automationRoot = ref<HTMLElement | null>(null)
 async function openShineSettings() {
   const group = automationRoot.value?.querySelector('details')
@@ -435,6 +550,19 @@ function priceMax(good: any) {
   }
   catch { return 0 }
 }
+const cubFilter = ref('全部')
+const cubFilters = ['全部', '可购买', '窝', '棚']
+watch(() => [ranch.accountId, ranch.shopId], () => { cubFilter.value = '全部' })
+const visibleGoods = computed(() => {
+  const shop = ranch.state?.shop
+  const rows: any[] = shop?.goods || []
+  if (shop?.shopId !== '5' || cubFilter.value === '全部')
+    return rows
+  if (cubFilter.value === '可购买')
+    return rows.filter(row => priceMax(row) > 0).sort((a, b) => Number(b.requiredLevel || 0) - Number(a.requiredLevel || 0))
+  return rows.filter(row => row.animal?.husbandry_type === cubFilter.value)
+})
+
 function choices(cub: any) {
   return facilities.value.filter((row: any) => row.ranch && row.ranch.husbandryType === cub.husbandryType && row.ranch.capacity > row.ranch.count)
 }
@@ -767,6 +895,10 @@ defineExpose({ refresh })
             <div>窝舍空位<strong class="mt-1 block text-xl tabular-nums">{{ shineStock.room }}</strong></div>
           </div>
           <p class="mt-3 border-t border-teal-600/15 pt-3 text-sm leading-relaxed">{{ shineAdvice }}</p>
+          <p v-if="refreshAtBoundary" class="mt-2 inline-flex items-center gap-1.5 text-xs text-teal-800 dark:text-teal-200">
+            <span aria-hidden="true" class="i-carbon-time" />
+            成长和生产到点自动刷新，确认操作时暂停
+          </p>
           <ul v-if="shineStock.raised.length" class="mt-2 space-y-1.5">
             <li v-for="animal in shineStock.raised" :key="animal.ranchId + '-' + animal.id" class="flex flex-wrap items-center justify-between gap-1 rounded-lg bg-white/75 px-2.5 py-2 text-xs dark:bg-slate-900/55">
               <span class="inline-flex items-center gap-1 font-semibold"><span class="i-carbon-star-filled text-amber-500" />{{ animal.name }}</span>
@@ -784,17 +916,36 @@ defineExpose({ refresh })
           <BaseButton v-if="shineStep" class="mt-3 w-full sm:w-auto" variant="primary" :disabled="ranch.blocked || !!ranch.quote" @click="ranch.prepare(shineStep.action, shineStep.input)">
             {{ shineStep.text }}
           </BaseButton>
-          <button v-if="shineStock.cubs || shineStock.raised.length" type="button" class="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 dark:text-teal-300" @click="refresh('animals')">
+          <button v-if="shineStock.cubs || shineStock.raised.length" type="button" class="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 dark:text-teal-300" :class="{ 'sm:ml-4': shineStep }" @click="refresh('animals')">
             查看动物与库存 <span class="i-carbon-chevron-right" />
           </button>
         </div>
+        <section v-if="shineCollection || collectHint" aria-label="闪耀品种收集" class="rounded-2xl border border-slate-400/20 bg-white p-4 dark:bg-slate-800">
+          <div class="flex items-center justify-between gap-2">
+            <h4 class="inline-flex items-center gap-2 font-semibold"><span class="i-carbon-catalog text-teal-600 dark:text-teal-300" /> 品种收集</h4>
+            <strong v-if="shineCollection" class="tabular-nums text-teal-800 dark:text-teal-200">{{ shineCollection.count }} / {{ shineCollection.rows.length }}</strong>
+          </div>
+          <ul v-if="shineCollection" class="mt-3 grid grid-cols-4 gap-1.5 text-center text-xs sm:gap-3">
+            <li v-for="item in shineCollection.rows" :key="item.animalId" class="flex min-w-0 flex-col items-center gap-1 rounded-xl border py-2"
+              :class="item.status === 'missing' ? 'border-dashed border-slate-400/40 text-slate-600 dark:text-slate-300' : 'border-teal-500/20 bg-teal-500/10 text-teal-900 dark:text-teal-100'">
+              <strong class="text-sm">{{ item.name }}</strong>
+              <span>{{ shineStages[item.status] }}</span>
+            </li>
+          </ul>
+          <p v-if="collectHint" class="mt-3 text-sm leading-relaxed">{{ collectHint }}</p>
+        </section>
         <div v-if="shine?.remaining" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <article v-for="row in shine.animals" :key="row.itemId" class="flex min-w-0 flex-col gap-3 rounded-2xl border border-slate-400/20 bg-white p-4 shadow-sm dark:bg-slate-800">
             <div class="flex flex-1 items-center gap-3">
               <img v-if="row.image" :src="row.image" alt="" class="h-14 w-14 shrink-0 rounded-2xl">
               <div class="min-w-0">
                 <h4 class="font-semibold">闪耀{{ row.name }}幼崽</h4>
-                <p class="mt-1 text-xs leading-relaxed tabular-nums">{{ row.source ? (row.source === '1008' ? '松果' : '点券') + ' × ' + row.price + ' · 金券 × ' + row.tickets : '本轮无可用次数' }}</p>
+                <p class="mt-1 text-xs leading-relaxed tabular-nums">
+                  <template v-if="row.source">
+                    <span class="whitespace-nowrap">{{ row.source === '1008' ? '松果' : '点券' }} × {{ row.price }}</span> · <span class="whitespace-nowrap">金券 × {{ row.tickets }}</span>
+                  </template>
+                  <template v-else>本轮无可用次数</template>
+                </p>
               </div>
             </div>
             <p v-if="row.missing?.length" class="text-sm font-medium text-amber-800 dark:text-amber-300">
@@ -807,7 +958,7 @@ defineExpose({ refresh })
         </div>
         <div v-if="shine?.gifts != null && (shine.gifts !== '0' || shine.display?.used)" class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-400/10 px-4 py-3 text-sm">
           <strong class="inline-flex min-w-0 items-center gap-2"><span class="i-fas-gift shrink-0 text-amber-500" aria-hidden="true" /> 背包内的闪耀礼包 × {{ shine.gifts }}</strong>
-          <span class="text-xs opacity-75">仅统计已到账且可用的礼包</span>
+          <span class="text-xs opacity-75">仅统计已到账且可用的礼包，展示位产出另计</span>
         </div>
         <section v-if="shine?.display" class="rounded-2xl border border-slate-400/25 p-4">
           <h4 class="flex items-center gap-2 font-semibold">闪耀装扮 <span class="text-sm opacity-70">{{ shine.display.used }} / {{ shine.display.limit }}</span></h4>
@@ -823,13 +974,30 @@ defineExpose({ refresh })
               <span v-if="entry.colorName" class="ml-2 inline-flex rounded-md bg-violet-500/10 px-1.5 py-0.5 text-xs font-medium">{{ entry.colorName }} {{ entry.tierName }}</span>
               <p class="mt-1 text-xs opacity-80">{{ entry.effect || '未识别加成' }} · {{ entry.score }} 分</p>
             </div>
-            <div v-if="entry.slot" class="text-right">
+            <div v-if="entry.slot" class="flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-1 sm:block sm:w-auto sm:text-right">
               <strong class="text-teal-700 dark:text-teal-300">已放置 · {{ entry.slot }} 号位</strong>
-              <p v-if="entry.placedAt" class="mt-1 text-xs opacity-75">{{ placedLabel(entry.placedAt) }}（北京）</p>
+              <p v-if="entry.placedAt" class="text-xs tabular-nums opacity-75 sm:mt-1">{{ placedLabel(entry.placedAt) }}（北京）</p>
             </div>
-            <BaseButton v-else variant="secondary" :disabled="!entry.known || ranch.blocked || !!ranch.quote || shine.display.used >= shine.display.limit" @click="ranch.prepare('displayShine', { uid: entry.uid })">
+            <BaseButton v-else class="w-full sm:w-auto" variant="secondary" :disabled="!entry.known || ranch.blocked || !!ranch.quote || shine.display.used >= shine.display.limit" @click="ranch.prepare('displayShine', { uid: entry.uid })">
               放置装扮
             </BaseButton>
+            <section v-if="entry.slot && entry.production" class="min-w-0 w-full rounded-xl bg-teal-500/8 px-3 py-2.5 tabular-nums dark:bg-teal-400/10" :aria-label="entry.slot + ' 号位产出'">
+              <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <strong class="inline-flex items-center gap-1.5 text-teal-800 dark:text-teal-200">
+                  <span class="i-fas-box-open text-xs" aria-hidden="true" />展示产出 × {{ entry.production.count }}
+                </strong>
+                <span v-if="entry.production.nextAt" class="text-sm font-medium">{{ productionTime(entry.production.nextAt) }}</span>
+              </div>
+              <template v-if="entry.production.nextAt">
+                <div class="my-2 h-1.5 overflow-hidden rounded-full bg-teal-700/10 dark:bg-teal-100/15" aria-hidden="true">
+                  <div class="h-full rounded-full bg-teal-600 dark:bg-teal-400" :style="{ width: displayProgress(entry.production) }" />
+                </div>
+                <div class="flex flex-wrap justify-between gap-x-1 gap-y-1 text-xs leading-relaxed opacity-80">
+                  <span>每 {{ entry.production.intervalMs / 3600000 }} 小时一轮</span>
+                  <span>下轮 {{ displayClock.format(entry.production.nextAt) }}（北京）</span>
+                </div>
+              </template>
+            </section>
           </div>
         </section>
         <p v-else-if="shine?.unlocked" class="text-sm">当前未读到装扮位，请刷新后核对。</p>
@@ -845,11 +1013,46 @@ defineExpose({ refresh })
         <p v-if="!ranch.state.shop" class="text-sm text-gray-500">
           商店加载失败，请点击刷新重试。
         </p>
+        <div v-else-if="ranch.state.shop.shopId === '5'" class="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="幼崽筛选">
+          <button
+            v-for="filter in cubFilters" :key="filter" type="button" class="rounded-full px-3 py-1.5 text-sm transition-colors"
+            :aria-pressed="cubFilter === filter"
+            :class="cubFilter === filter ? 'bg-emerald-700 text-white' : 'bg-gray-100 hover:bg-emerald-100 dark:bg-gray-800 dark:hover:bg-emerald-900'"
+            @click="cubFilter = filter"
+          >
+            {{ filter }}
+          </button>
+          <span class="ml-auto text-xs text-gray-500 dark:text-gray-400" aria-live="polite">{{ visibleGoods.length }} 种</span>
+        </div>
+        <div v-if="cubProgress" aria-label="幼崽解锁进度" class="mb-3 rounded-xl bg-emerald-500/8 px-3.5 py-3 text-sm dark:bg-emerald-600/15">
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <strong class="inline-flex items-center gap-1.5 text-emerald-800 tabular-nums dark:text-emerald-200">
+              <span class="i-fas-paw text-xs" aria-hidden="true" />已解锁 {{ cubProgress.unlocked }} / {{ cubProgress.total }} 种
+            </strong>
+            <span v-if="cubProgress.next" class="text-xs">牧场 {{ cubProgress.next.level }} 级解锁<strong class="ml-1">{{ cubProgress.next.name }}</strong></span>
+            <span v-else class="text-xs">本期幼崽已全部解锁</span>
+          </div>
+          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-emerald-700/10 dark:bg-emerald-100/15" aria-hidden="true">
+            <div class="h-full rounded-full bg-emerald-600 dark:bg-emerald-400" :style="{ width: 100 * cubProgress.unlocked / cubProgress.total + '%' }" />
+          </div>
+        </div>
+        <p v-if="ranch.state.shop && !visibleGoods.length" class="py-4 text-center text-sm text-gray-500 dark:text-gray-400">
+          {{ cubFilter === '可购买' ? '当前没有可购买的幼崽，请查看解锁条件与余额。' : '当前分类没有商品' }}
+        </p>
         <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <article v-for="good in ranch.state.shop?.goods || []" :key="good.id" class="min-w-0 border border-gray-200 rounded-lg p-3 dark:border-gray-700">
-            <h3 class="font-medium">
-              {{ good.reward.name }} × {{ good.reward.count }}
-            </h3>
+          <article v-for="good in visibleGoods" :key="good.id" class="min-w-0 border border-gray-200 rounded-xl p-3 dark:border-gray-700">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="font-medium">
+                {{ good.reward.name }} × {{ good.reward.count }}
+              </h3>
+              <span v-if="good.animal" class="ml-auto rounded-md bg-emerald-50 px-2 py-1 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                {{ good.animal.husbandry_type }}<template v-if="good.requiredLevel"> · {{ good.requiredLevel }} 级</template>
+              </span>
+            </div>
+            <p v-if="good.animal && good.produce && good.product" class="mt-2 rounded-lg bg-gray-50 px-2 py-1.5 text-sm leading-relaxed dark:bg-gray-800">
+              {{ good.produce.name }} × {{ good.produce.count }} / 轮 · 共 {{ good.animal.max_produce_count }} 轮<br>
+              成熟收获 {{ good.product.name }} × {{ good.product.count }}
+            </p>
             <p class="my-2 text-sm text-gray-500">
               {{ good.price ? `${good.price.name} × ${good.price.count} / 份` : '价格尚未确认' }} · {{ good.remaining === null ? '未设置限购' : `剩余 ${good.remaining} 份` }}
             </p>
@@ -863,7 +1066,7 @@ defineExpose({ refresh })
               </BaseButton>
             </div>
             <p v-if="!good.available || priceMax(good) < 1" class="mt-2 text-xs text-gray-500">
-              {{ !good.available ? '尚未解锁、已售罄或当前不可购买' : '余额不足' }}
+              {{ good.remaining === '0' ? '本期限购已满' : !good.available ? '商店暂未开放购买' : '余额不足' }}
             </p>
           </article>
         </div>

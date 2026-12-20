@@ -41,6 +41,8 @@ interface Travel {
   pendingRewards: Reward[]
   plan: { action?: string, reason: string, city?: string, dogId?: number, foodId?: number, toyId?: number }
   progress: TravelProgress
+  invitationWait?: { until: number, next: number }
+  dailyQuiet?: boolean
   pendingTrip?: boolean
   awaitingSupply?: boolean
   unread?: Partial<Record<'trip' | 'diary' | 'atlas' | 'party', boolean>>
@@ -55,6 +57,8 @@ interface Travel {
   dogs: Dog[]
   guard?: { current: number, seconds: number | null, known: boolean, available: number[] }
   guardMessage?: string
+  guardChanging?: boolean
+  guardDispatch?: boolean
   foods: Food[]
   toys: Supply[]
   companions: string[]
@@ -82,7 +86,7 @@ const controls = [
   { key: 'autoDecline', label: '谢绝没有多余卡的请求' },
   { key: 'autoMark', label: '新卡自动标为已读' },
 ] as const
-const extras = { autoInvite: false, autoJoin: false, buyJoinFood: false, autoReceive: false, autoGive: false, autoAsk: false, autoDecline: false, autoMark: false, dailyFragments: 0 }
+const extras = { quietTravel: false, joinWaitMinutes: 0, autoInvite: false, autoJoin: false, buyJoinFood: false, autoReceive: false, autoGive: false, autoAsk: false, autoDecline: false, autoMark: false, dailyFragments: 0 }
 type ExtraPolicy = typeof extras
 interface Policy extends ExtraPolicy {
   inviteList?: string[] | null
@@ -96,12 +100,17 @@ interface Policy extends ExtraPolicy {
   autoDepart: boolean
   dogId: number
   dogPriority?: number[]
+  guardPriority?: number[]
+  travelFirst?: boolean
   rotateGuard?: boolean
   foodId: number
   toyId: number
   count: number
 }
 interface Panel {
+  policyRecovered?: boolean
+  goldLocked?: boolean
+  goldRecovered?: boolean
   fragmentsSpent?: number
   spent: number
   confirmedGold?: number | null
@@ -168,10 +177,55 @@ const toy = computed(() => state.value?.toys.find(row => row.id === toyId.value)
 const startReady = computed(() => !stale.value && state.value?.canStart && dog.value?.state === 'idle' && food.value
   && food.value.unlocked && count.value <= food.value.count && (!toyId.value || (toy.value?.count || 0) > 0))
 const now = computed(() => (state.value?.now || 0) + Math.max(0, Math.floor((clock.value - synced.value) / 1000)))
+const invitationWait = computed(() => state.value?.invitationWait)
+const invitationLeft = computed(() => Math.max(0, (invitationWait.value?.until || 0) - now.value))
+const joinPresets = [0, 3, 5, 10, 30]
 const left = computed(() => Math.max(0, (state.value?.end || 0) - now.value))
 const stageNames = { home: '在家', preparing: '准备出发', traveling: '游历中', settle: '待结算', returning: '归家中' }
 const dogStates = { idle: '空闲', rest: '休息中', guard: '守卫中', away: '游历中', unknown: '状态未知' }
 const fixedDog = computed(() => !policy.value.smart && policy.value.autoDepart && !!policy.value.dogId)
+const guardChanging = computed(() => state.value?.guardChanging || state.value?.reviews.includes('守卫换岗'))
+const currentGuard = computed(() => {
+  const trip = state.value
+  if (!trip?.guard?.known || !trip.guard.current) return
+  return trip.dogs.find(dog => dog.id === trip.guard?.current && dog.state === 'guard')
+})
+const protectionLeft = computed(() => {
+  const trip = state.value
+  return trip ? Math.max(0, (trip.guard?.seconds ?? 0) - Math.max(0, now.value - trip.now)) : 0
+})
+const bonusGuards = computed(() => [90031, 90021].filter(id => state.value?.dogs.some(dog => dog.id === id)))
+const guardBenefits = (id: number) => id === 90031 ? '比熊润田 · 作物有机会变异' : id === 90021 ? '洛克联动 · 有机会掉落金色礼包' : ''
+function useBonusGuards() {
+  if (!bonusGuards.value.length) return
+  policy.value.guardPriority = [...bonusGuards.value]
+  policy.value.rotateGuard = true
+}
+function switchRotation(enabled: boolean) {
+  policy.value.rotateGuard = enabled
+  if (!enabled) delete policy.value.travelFirst
+}
+function clearGuards() {
+  policy.value.guardPriority = []
+  delete policy.value.travelFirst
+}
+const guardPriority = computed(() => policy.value.guardPriority || [])
+const guardRanked = computed(() => guardPriority.value.map(id => ({ id, dog: state.value?.dogs.find(row => row.id === id) })))
+const guardChoices = computed(() => state.value?.dogs.filter(row => !guardPriority.value.includes(row.id)) || [])
+function addGuard(id: number) {
+  if (guardPriority.value.length >= 32 || guardPriority.value.includes(id)) return
+  policy.value.guardPriority = [...guardPriority.value, id]
+  policy.value.rotateGuard = true
+}
+function moveGuard(index: number, step: -1 | 0 | 1) {
+  const draft = [...guardPriority.value]
+  const [id] = draft.splice(index, 1)
+  if (step && id !== undefined)
+    draft.splice(index + step, 0, id)
+  policy.value.guardPriority = draft
+  if (!draft.length) delete policy.value.travelFirst
+}
+
 const priority = computed(() => policy.value.dogPriority || [])
 const orderControls = [{ name: '上移', step: -1 }, { name: '下移', step: 1 }, { name: '移除', step: 0 }] as const
 const ranked = computed(() => priority.value.map(id => ({ id, dog: state.value?.dogs.find(row => row.id === id) })))
@@ -347,8 +401,18 @@ function joinBudget(value: Policy) {
 function setSocialControl(key: typeof controls[number]['key'], enabled = false) {
   const draft = policy.value
   draft[key] = enabled
-  if (key === 'autoJoin')
+  if (key === 'autoJoin') {
     draft.buyJoinFood = enabled && !draft.smart && !draft.autoDepart
+    if (enabled && !draft.joinWaitMinutes)
+      draft.joinWaitMinutes = 5
+  }
+}
+function timingText(value: Policy) {
+  const wait = value.autoJoin && (value.smart || value.autoDepart) && value.joinList?.length !== 0 && value.joinWaitMinutes
+    ? '出发前最多等 ' + value.joinWaitMinutes + ' 分钟，未等到合适邀请就单独出发。' : ''
+  const quiet = value.quietTravel && (value.smart || value.autoDepart || value.autoClaim)
+    ? '每日静默时段只处理已开启的个人行程，不互动、不换岗、不补购。' : ''
+  return wait + quiet
 }
 function socialText(value: Policy) {
   const enabled = controls.filter(row => value[row.key]).map(row => row.label)
@@ -364,6 +428,10 @@ function socialText(value: Policy) {
   return enabled.length ? `将启用${enabled.join('、')}。${limits}${join}${value.autoGive ? '只送多余卡，每种至少保留一张。' : ''}${cost}` : cost
 }
 function checkBudget(value: Policy) {
+  if (!Number.isInteger(value.joinWaitMinutes) || value.joinWaitMinutes < 0 || value.joinWaitMinutes > 30) {
+    error.value = '同游等待时间应为 0 至 30 分钟之间的整数。'
+    return false
+  }
   if (joinBudget(value) && (!Number.isInteger(value.dailyGold) || value.dailyGold < 0 || value.dailyGold > 1000000)) {
     error.value = '每日金币补给上限应为 0 至 100 万之间的整数。'
     return false
@@ -381,16 +449,24 @@ function oneTouch() {
 
 function guardReview(dog: Dog) {
   const current = state.value
-  if (!current?.guard?.available.includes(dog.id) || stale.value || requestReview.value) return
+  if (!current?.guard?.available.includes(dog.id) || busy.value || guardChanging.value || stale.value || requestReview.value) return
   requestReview.value = {
     title: '安排' + dog.name + '看家',
-    text: '将直接替换当前守卫。不会消耗背包里的宠物卡或狗粮。',
+    text: '将直接替换当前守卫，不消耗宠物卡或狗粮。'
+      + (dog.state === 'rest' ? '休息中的宠物也能看家，休息结束后才可出游。' : '')
+      + (data.value?.policy.rotateGuard && data.value.policy.guardPriority?.length ? '自动换岗仍按已保存的看家顺序执行。' : ''),
     body: { stamp: current.stamp, action: 'guard', dogId: dog.id },
     path: '/action',
   }
 }
 function guardPlan(value: Policy) {
-  return value.rotateGuard ? '空闲宠物接班后，原守卫可出游。' : '保留守卫犬。'
+  if (!value.rotateGuard) return '保留守卫犬。'
+  if (!value.guardPriority?.length) return '空闲或休息中的宠物可接班，原守卫满足出行条件后才能出游。'
+  const names = value.guardPriority.map(id => state.value?.dogs.find(d => d.id === id)?.name || '暂不可用的宠物')
+  const order = '看家顺序为' + names.join(' → ') + '。'
+  return order + (value.travelFirst
+    ? '出游优先。行囊就绪后，指定的守卫可以出游。如无可接班的名单宠物，可能整趟无人看家。出发失败或宠物归来时会按名单恢复看家。'
+    : '优先安排第一只可上岗的宠物，优先级高于出游排序。')
 }
 function dogStatus(row: Dog) {
   return row.state === 'rest' && row.rest > now.value ? `休息 ${formatDuration(row.rest - now.value)}` : dogStates[row.state]
@@ -403,6 +479,20 @@ function amount(value?: number) {
 }
 function timeOf(sec: number) {
   return sec ? new Date(sec * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : ''
+}
+// A transient panel notice is cached for 15 seconds. Recheck only the
+// visible trip and policy tabs, without re-submitting the saved policy.
+let rechecks = 0
+let savedDraft = ''
+const awaitingRead = computed(() => {
+  if (stale.value || data.value?.unavailable) return false
+  const trip = state.value
+  if (!trip) return !!data.value?.notice
+  return !trip.dailyQuiet && (guardChanging.value || trip.guardDispatch || (data.value?.policy.rotateGuard && trip.plan?.action === 'guard'))
+})
+function resetDraft(value: Policy) {
+  policy.value = { ...extras, ...value, autoRewards: value.autoRewards === true }
+  savedDraft = JSON.stringify(policy.value)
 }
 function apply(value: Panel, resetPolicy = false) {
   const current = value.travel
@@ -422,9 +512,10 @@ function apply(value: Panel, resetPolicy = false) {
   stale.value = false
   awaitingReceipt.value = value.pending === true
   if (resetPolicy || data.value?.revision !== value.revision)
-    policy.value = { ...extras, ...value.policy, autoRewards: value.policy.autoRewards === true }
+    resetDraft(value.policy)
   const firstTrip = !state.value
   data.value = value
+  if (!awaitingRead.value) rechecks = 0
   synced.value = Date.now()
   clock.value = synced.value
   const trip = value.travel
@@ -455,6 +546,15 @@ async function refresh(resetPolicy = false) {
     stale.value = true
   }
 }
+const policySection = ref<HTMLElement | null>(null)
+async function reviewRecoveredPolicy() {
+  if (busy.value || stale.value || requestReview.value)
+    return
+  await showTab('policy')
+  await nextTick()
+  policySection.value?.scrollIntoView?.({ block: 'start' })
+  policySection.value?.focus?.({ preventScroll: true })
+}
 const rotationSettings = ref<HTMLElement | null>(null)
 async function openRotationSettings() {
   if (busy.value || requestReview.value)
@@ -468,7 +568,7 @@ async function showTab(key: Tab) {
   if (busy.value || requestReview.value)
     return
   if (key === 'policy' && tab.value !== 'policy' && data.value)
-    policy.value = { ...extras, ...data.value.policy }
+    resetDraft(data.value.policy)
   tab.value = key
   if (key === 'party' || key === 'book') {
     book.value = null
@@ -513,10 +613,12 @@ function setSmart(enabled: boolean, cap = data.value?.policy.dailyGold ?? 60000,
   if (!data.value || busy.value || requestReview.value)
     return
   const selected = enabled ? { ...extras, ...(draft || data.value.policy) } : { ...data.value.policy, ...extras }
+  if (!enabled) delete selected.travelFirst
   if (!checkBudget(selected))
     return
   const body = {
     acceptSocial: enabled,
+    ...(selected.travelFirst && { acceptGuardGap: true }),
     acceptFragments: enabled && selected.dailyFragments > 0,
     policy: { ...selected, rotateGuard: enabled && !!selected.rotateGuard, smart: enabled, dailyGold: cap, autoClaim: enabled, autoRewards: false, autoDepart: enabled },
     revision: data.value.revision,
@@ -531,7 +633,7 @@ function setSmart(enabled: boolean, cap = data.value?.policy.dailyGold ?? 60000,
       return
     requestReview.value = {
       title: '开启智能托管',
-      text: `将自动出发、收信、结算并领取免费奖励。${guardPlan(selected)}库存优先级：${foodNames(selected.foodPriority ?? [], ' → ') || '按地图和图册选食物'}。${goldText(body.policy)}${socialText(body.policy)}`,
+      text: `将自动出发、收信、结算并领取免费奖励。${guardPlan(selected)}库存优先级：${foodNames(selected.foodPriority ?? [], ' → ') || '按地图和图册选食物'}。${goldText(body.policy)}${socialText(body.policy)}${timingText(body.policy)}`,
       path: '/policy',
       body,
     }
@@ -561,9 +663,11 @@ function reviewPolicy() {
   const social = socialText(policy.value)
   const acceptGold = needsGoldConfirmation(policy.value, data.value.policy)
   const showsJoinCost = joinBudget(policy.value) && policy.value.dailyGold > 0 && policy.value.buyFoodIds?.length !== 0
-  const extra = social + (acceptGold && !showsJoinCost ? goldText(policy.value) : '')
+  const extra = social + timingText(policy.value) + (acceptGold && !showsJoinCost ? goldText(policy.value) : '')
+    + (policy.value.rotateGuard && !policy.value.autoDepart ? guardPlan(policy.value) : '')
   const body = {
     policy: { ...policy.value },
+    ...(policy.value.travelFirst && { acceptGuardGap: true }),
     revision: data.value.revision,
     acceptSocial: !!social,
     acceptFragments: policy.value.dailyFragments > 0,
@@ -597,7 +701,8 @@ async function submit(path: string, body: object) {
       return
     }
     data.value = { ...data.value, ...result }
-    policy.value = { ...extras, ...result.policy }
+    resetDraft(result.policy)
+    rechecks = 0
     await refresh(false)
     message.value = result.policy.smart ? '智能托管已开启，将自动安排行程和领取奖励' : '已保存当前账号的游历设置'
   }
@@ -637,8 +742,18 @@ onMounted(() => {
     clock.value = Date.now()
     const trip = state.value
     const waitingForPack = ['diary', 'party', 'book'].includes(tab.value) && trip?.starter && (data.value?.policy.smart || trip.reviews.length)
-    if (busy.value || requestReview.value || (!['trip', 'party'].includes(tab.value) && !waitingForPack) || typeof document === 'undefined' || document.visibilityState !== 'visible')
+    if (busy.value || requestReview.value || typeof document === 'undefined' || document.visibilityState !== 'visible')
       return
+    if (awaitingRead.value && (tab.value === 'trip' || tab.value === 'policy')) {
+      if (tab.value === 'policy' && JSON.stringify(policy.value) !== savedDraft) return
+      const wait = rechecks === 0 ? 20000 : rechecks === 1 ? 60000 : 180000
+      if (clock.value - Math.max(lastAutomaticRead.value, synced.value) >= wait) {
+        rechecks++
+        void refresh(false)
+      }
+      return
+    }
+    if (!['trip', 'party'].includes(tab.value) && !waitingForPack) return
     if (!trip) {
       const wait = data.value?.unavailable ? 1800000 : 180000
       if (clock.value - Math.max(lastAutomaticRead.value, synced.value) >= wait) {
@@ -648,7 +763,7 @@ onMounted(() => {
       return
     }
     const justReturned = (trip.stage === 'traveling' && !left.value) || trip.stage === 'returning'
-    const interval = justReturned || trip.pendingTrip || trip.stage === 'preparing' || (data.value?.policy.smart && trip.plan?.action) ? 30000 : 120000
+    const interval = justReturned || trip.invitationWait || trip.pendingTrip || trip.stage === 'preparing' || (data.value?.policy.smart && trip.plan?.action) ? 30000 : 120000
     if (clock.value - Math.max(lastAutomaticRead.value, synced.value) >= interval) {
       lastAutomaticRead.value = clock.value
       void refresh(false)
@@ -699,6 +814,28 @@ defineExpose({ refresh, busy })
       </div>
     </header>
     <div class="px-4 py-4 sm:px-6 sm:py-5">
+      <aside v-if="data?.goldLocked && !stale" role="status" class="mb-4 flex items-start gap-3 rounded-2xl bg-amber-50 p-4 text-amber-950 dark:bg-amber-900/25 dark:text-amber-100">
+        <span aria-hidden="true" class="i-carbon-document-protected shrink-0 text-xl" />
+        <div>
+          <h3 class="text-sm font-semibold">旧金币记录已备份，今天只用库存</h3>
+          <p class="mt-1 text-sm leading-relaxed">补购总额与记录无法对上，今天暂停游历补购。收信、结算和使用现有食物出发照常。北京时间次日零点按原设置恢复，未结订单仍受保护。</p>
+        </div>
+      </aside>
+      <aside v-else-if="data?.goldRecovered && !stale" role="status" class="mb-4 rounded-xl bg-emerald-500/10 p-3 text-sm">
+        已备份往日金币记录，今天按原设置计算额度。未结订单仍受保护。
+      </aside>
+      <aside v-if="data?.policyRecovered && !stale" role="status" class="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-amber-50 p-4 text-amber-950 dark:bg-amber-900/25 dark:text-amber-100">
+        <span aria-hidden="true" class="i-carbon-document-protected text-2xl" />
+        <div class="min-w-0 flex-1 basis-52">
+          <h3 class="text-sm font-bold">游历记录已恢复，托管已暂停</h3>
+          <p class="mt-1 text-xs leading-relaxed">
+            旧设置有缺项或已失效。已备份原记录，保留已有订单和今日用量。请核对托管选项后保存。
+          </p>
+        </div>
+        <button type="button" class="min-h-10 rounded-xl bg-amber-100 px-3 text-sm font-semibold text-amber-950 hover:bg-amber-200" :disabled="busy" @click="reviewRecoveredPolicy">
+          核对托管设置
+        </button>
+      </aside>
       <section v-if="showRoster && state" class="mb-5" aria-label="我的宠物">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 class="flex items-center gap-2 font-bold">
@@ -718,9 +855,9 @@ defineExpose({ refresh, busy })
             <h4 class="text-base font-bold">{{ row.name }}</h4>
             <p class="mb-3 mt-1 flex-1 text-xs leading-relaxed opacity-80">{{ row.skill || '日常陪伴' }}</p>
             <p v-if="row.state === 'guard' && state.guard?.known" class="text-xs">
-              保护剩余 {{ formatDuration(Math.max(0, (state.guard.seconds ?? 0) - Math.max(0, now - state.now))) }}
+              保护剩余 {{ formatDuration(protectionLeft) }}
             </p>
-            <button v-else-if="state.guard?.available.includes(row.id)" class="pet-switch" type="button" :disabled="busy || stale || state.reviews.includes('守卫换岗')" @click="guardReview(row)">
+            <button v-else-if="state.guard?.available.includes(row.id)" class="pet-switch" type="button" :disabled="busy || stale || guardChanging" @click="guardReview(row)">
               安排看家
             </button>
           </article>
@@ -736,12 +873,23 @@ defineExpose({ refresh, busy })
             <span v-if="data.policy.smart" class="h-2 w-2 rounded-full bg-emerald-500" />
           </h3>
           <p class="mt-1 text-sm leading-relaxed">
-            {{ state?.plan?.reason || '自动选宠物、规划路线、收信和领奖' }}
+            <template v-if="state?.dailyQuiet">
+              {{ data.policy.quietTravel && (data.policy.smart || data.policy.autoDepart || data.policy.autoClaim) ? '静默时段 · 只处理个人行程，不互动、不补购' : '静默时段 · 个人行程与好友互动均已暂停' }}
+            </template>
+            <template v-else-if="invitationWait">
+              {{ invitationLeft ? '正在等候同游邀请' : '等待结束，正在核对出发条件' }}
+            </template>
+            <template v-else>
+              {{ state?.plan?.reason || '自动选宠物、规划路线、收信和领奖' }}
+            </template>
           </p>
           <p class="travel-hint mt-1">
-            {{ data.policy.smart ? `本日已占用 ${amount(data.spent)} / ${amount(data.policy.dailyGold)} 金币` : '自动选路、收信、结算和领奖' }}
-            <template v-if="data.policy.smart">
-              · {{ data.policy.dailyGold && data.policy.buyFoodIds?.length !== 0 ? `今日自动补给剩余 ${amount(goldRemaining)} 金币` : '仅使用已有行囊' }}
+            <span v-if="data.goldLocked">今日只用库存</span>
+            <template v-else>
+              {{ data.policy.smart ? `本日已占用 ${amount(data.spent)} / ${amount(data.policy.dailyGold)} 金币` : '自动选路、收信、结算和领奖' }}
+              <template v-if="data.policy.smart">
+                · {{ data.policy.dailyGold && data.policy.buyFoodIds?.length !== 0 ? `今日自动补给剩余 ${amount(goldRemaining)} 金币` : '仅使用已有行囊' }}
+              </template>
             </template>
             · 不花钻石
           </p>
@@ -753,6 +901,18 @@ defineExpose({ refresh, busy })
           暂停托管
         </BaseButton>
       </div>
+      <section v-if="invitationWait && invitationLeft && !stale" aria-label="等待同游" class="mb-4 rounded-2xl bg-teal-50 p-4 text-teal-950 dark:bg-teal-900/30 dark:text-teal-100">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
+          <span class="inline-flex items-center gap-2"><span aria-hidden="true" class="i-carbon-time" />等待同游</span>
+          <span class="tabular-nums">还剩 {{ formatDuration(invitationLeft) }}</span>
+        </div>
+        <div class="my-2 h-1 overflow-hidden rounded-full bg-teal-200/60">
+          <div class="h-full bg-teal-600" :style="{ width: Math.min(100, 100 * invitationLeft / Math.max(1, (data?.policy.joinWaitMinutes || 0) * 60)) + '%' }" />
+        </div>
+        <p class="text-xs leading-relaxed">
+          {{ state?.dailyQuiet ? '静默时段不检查好友邀请。' : '每分钟核对邀请，沿用同游名单和行囊设置。' }}到时按原设置单独出发。
+        </p>
+      </section>
       <nav aria-label="游历内容" class="grid grid-cols-3 mb-4 gap-1 rounded-xl bg-slate-100 p-1 lg:grid-cols-6 dark:bg-slate-900/60">
         <button
           v-for="item in tabs" :key="item.key" type="button" :aria-pressed="tab === item.key" :disabled="busy"
@@ -769,7 +929,7 @@ defineExpose({ refresh, busy })
       <p v-if="state?.unread && Object.values(state.unread).some(Boolean) && tab !== 'policy'" class="travel-hint mb-3">
         橙点表示新内容。查看后仅在本页面隐藏，不会清除游戏内的提示。
       </p>
-      <p v-if="stale || error || data?.notice" role="alert" class="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/25 dark:text-amber-200">
+      <p v-if="stale || error || data?.notice" role="alert" class="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 [overflow-wrap:anywhere] dark:bg-amber-900/25 dark:text-amber-200">
         {{ error || data?.notice || '当前数据可能已变化，请刷新行程再操作。' }}
       </p>
       <p v-else-if="message && awaitingReceipt" role="status" class="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/25 dark:text-amber-200">
@@ -917,6 +1077,7 @@ defineExpose({ refresh, busy })
             <p v-if="food?.order" class="travel-hint mt-2">
               {{ purchaseLimit(food.order.remaining) }}。手动购买独立于每日自动补给额度。
               <span v-if="count > food.order.remaining">所选份数超过限购。</span>
+              <span v-else-if="data?.goldLocked">今日暂停游历补购，可使用现有食物。</span>
               <span v-else-if="!state.canBuy">正在核对行囊或上一笔操作。</span>
             </p>
             <p v-else-if="food?.unlocked" class="travel-hint mt-2">
@@ -1025,8 +1186,8 @@ defineExpose({ refresh, busy })
         </BaseButton>
       </div>
 
-      <div v-else-if="tab === 'policy' && data" class="space-y-4">
-        <section v-if="data.goldDay" class="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950 space-y-1 dark:bg-emerald-900/20 dark:text-emerald-100">
+      <div v-else-if="tab === 'policy' && data" ref="policySection" tabindex="-1" class="scroll-mt-20 space-y-4">
+        <section v-if="data.goldDay && !data.goldLocked" class="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-950 space-y-1 dark:bg-emerald-900/20 dark:text-emerald-100">
           <h3 class="font-semibold">
             自动补给 · {{ data.goldDay }}（北京时间）
           </h3>
@@ -1041,10 +1202,82 @@ defineExpose({ refresh, busy })
           </p>
         </section>
         <div ref="rotationSettings" class="scroll-mt-20 rounded-xl px-2 focus-within:ring-2 focus-within:ring-emerald-500">
-          <BaseSwitch :model-value="!!policy.rotateGuard" label="自动换岗看家" @update:model-value="policy.rotateGuard = !!$event" />
+          <BaseSwitch :model-value="!!policy.rotateGuard" label="自动换岗看家" @update:model-value="switchRotation(!!$event)" />
         </div>
-        <p class="travel-hint mb-3">按出游优先顺序安排接班。空闲宠物上岗并核对保护时间后，原守卫才可出游。没有合适的接班宠物时保留当前守卫。</p>
+        <section v-if="state?.dogs.length || guardPriority.length" aria-label="看家优先级" class="guard-order rounded-2xl bg-emerald-50 p-3 text-sm space-y-3 dark:bg-emerald-950/40">
+          <div class="flex flex-wrap items-center justify-between gap-x-2">
+            <h3 class="inline-flex items-center gap-1.5 font-bold">
+              <span aria-hidden="true" class="i-carbon-security text-emerald-600" />看家优先级
+            </h3>
+            <button v-if="guardPriority.length" type="button" class="px-1 text-xs underline" :disabled="busy" @click="clearGuards">
+              清除看家排序
+            </button>
+          </div>
+          <div v-if="currentGuard && !stale" class="flex flex-wrap items-center justify-between gap-1 rounded-xl bg-emerald-100/70 px-3 py-2 text-xs text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100">
+            <span>当前看家 <strong>{{ currentGuard.name }}</strong></span>
+            <span class="tabular-nums">保护剩余 {{ formatDuration(protectionLeft) }}</span>
+          </div>
+          <p class="travel-hint">
+            可以只选 1 只。首选出游时由备选接班，回来休息时也能看家。
+          </p>
+          <button v-if="bonusGuards.length && String(guardPriority) !== String(bonusGuards)" type="button"
+            class="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold text-emerald-800 dark:bg-slate-800 dark:text-emerald-200"
+            :disabled="busy" @click="useBonusGuards">
+            <span aria-hidden="true" class="i-carbon-star-filled mr-1 align-middle text-amber-500" />只选加成宠物
+          </button>
+          <ol v-if="guardRanked.length" class="space-y-2">
+            <li v-for="(item, index) in guardRanked" :key="item.id" class="flex flex-wrap items-center gap-x-1 rounded-xl bg-white px-2 py-1 dark:bg-slate-800">
+              <span class="min-w-0 flex-1 basis-24 py-1">
+                <small class="block font-semibold text-emerald-700 dark:text-emerald-300">{{ index ? '备选 ' + index : '首选' }}</small>
+                <b>{{ item.dog?.name || '暂不可用的宠物' }}</b>
+                <small v-if="guardBenefits(item.id)" class="block text-xs leading-normal text-emerald-700 dark:text-emerald-300">{{ guardBenefits(item.id) }}</small>
+                <span v-if="item.dog" class="travel-hint block">{{ dogStatus(item.dog) }}</span>
+              </span>
+              <div class="ml-auto flex items-center">
+                <button v-if="index > 0" type="button" :aria-label="'提前第 ' + (index + 1) + ' 位看家宠物'" :disabled="busy" @click="moveGuard(index, -1)">
+                  <span aria-hidden="true" class="i-carbon-arrow-up" /><span class="sr-only">提前</span>
+                </button>
+                <button v-if="index + 1 < guardRanked.length" type="button" :aria-label="'后移第 ' + (index + 1) + ' 位看家宠物'" :disabled="busy" @click="moveGuard(index, 1)">
+                  <span aria-hidden="true" class="i-carbon-arrow-down" /><span class="sr-only">后移</span>
+                </button>
+                <button type="button" :aria-label="'移除第 ' + (index + 1) + ' 位看家宠物'" :disabled="busy" @click="moveGuard(index, 0)">
+                  <span aria-hidden="true" class="i-carbon-close" /><span class="sr-only">取消看家优先</span>
+                </button>
+              </div>
+            </li>
+          </ol>
+          <div v-if="guardChoices.length" class="flex flex-wrap gap-2">
+            <button v-for="row in guardChoices" :key="row.id" type="button" class="dog-choice bg-white px-3 text-xs dark:bg-slate-800" :disabled="busy || guardPriority.length >= 32" @click="addGuard(row.id)">
+              <span aria-hidden="true" class="i-carbon-add align-middle text-emerald-600" /><span class="sr-only">看家选</span>{{ row.name }} · {{ dogStatus(row) }}
+            </button>
+          </div>
+          <fieldset v-if="guardPriority.length && policy.rotateGuard" class="min-w-0">
+            <legend class="mb-1 text-xs font-semibold">同一只宠物兼任时</legend>
+            <div class="grid grid-cols-2 gap-1 rounded-xl bg-white/80 p-1 dark:bg-slate-900">
+              <button v-for="mode in [false, true]" :key="String(mode)" type="button" class="min-h-11 rounded-lg px-1 text-sm"
+                :aria-pressed="!!policy.travelFirst === mode" :disabled="busy"
+                :class="!!policy.travelFirst === mode ? 'bg-emerald-700 font-semibold text-white' : ''" @click="policy.travelFirst = mode">
+                {{ mode ? '出游优先' : '看家优先' }}
+              </button>
+            </div>
+            <p v-if="policy.travelFirst" class="mt-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
+              行囊就绪后，指定出游的守卫可先交班。若名单中没有备选能接班，可能整趟无人看家。出发失败或归来时自动恢复看家。
+            </p>
+            <p v-else class="travel-hint mt-2">
+              首选留岗，其他宠物按出游顺序出发。名单内都不能上岗时保留当前守卫。
+            </p>
+          </fieldset>
+          <p v-else class="travel-hint">
+            {{ guardPriority.length ? '已暂停自动换岗，看家顺序仍保留。' : '选择宠物会启用自动换岗，保存后生效。留空时按原有出游顺序安排接班。' }}
+          </p>
+        </section>
         <BaseSwitch :model-value="policy.smart" label="智能托管游历" @update:model-value="changeSmart" />
+        <section v-if="policy.smart || policy.autoDepart || policy.autoClaim" aria-label="静默时段的个人行程" class="space-y-2 rounded-2xl bg-sky-50 px-4 py-3 dark:bg-sky-950/40">
+          <BaseSwitch v-model="policy.quietTravel" label="静默时段继续个人游历" />
+          <p class="travel-hint">
+            只执行已开启的收信、结算和出发，按需领取免费初始行囊。不会邀请、接受同游、收发明信片、换岗或花金币补购。手动暂停和重点防护仍然生效。
+          </p>
+        </section>
         <div v-if="policy.smart" class="grid gap-3 md:grid-cols-[minmax(0,1fr)_15rem]">
           <div class="space-y-1">
             <p class="text-sm font-semibold">
@@ -1138,7 +1371,7 @@ defineExpose({ refresh, busy })
           </label>
         </div>
         <p v-if="!policy.smart" class="travel-hint">
-          单独开启图册与纪行领奖不会派遣宠物或花费金币。自动出发仅使用现有行囊。{{ guardPlan(policy) }}休息中的宠物会被跳过。指定物品不足时暂停出发，不会自动购买。
+          单独开启图册与纪行领奖不会派遣宠物或花费金币。自动出发仅使用现有行囊。{{ guardPlan(policy) }}出游时会跳过休息中的宠物。指定物品不足时暂停出发，不会自动购买。
         </p>
         <section v-if="state?.dogs.length || priority.length" aria-label="出游优先级" class="rounded-2xl bg-slate-50 p-4 text-sm space-y-3 dark:bg-slate-900/50">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1189,6 +1422,26 @@ defineExpose({ refresh, busy })
           <div class="grid gap-3 md:grid-cols-2">
             <BaseSwitch v-for="item in controls" :key="item.key" :model-value="policy[item.key]" :label="item.label" @update:model-value="setSocialControl(item.key, $event)" />
           </div>
+          <fieldset v-if="policy.autoJoin && (policy.smart || policy.autoDepart)" class="min-w-0 space-y-3 rounded-xl bg-white p-3 dark:bg-slate-800">
+            <legend class="px-1 text-sm font-semibold">
+              出发前等候邀请
+            </legend>
+            <div class="flex flex-wrap gap-2">
+              <button v-for="minutes in joinPresets" :key="minutes" type="button" class="min-h-10 rounded-xl px-3 text-xs font-medium" :aria-pressed="policy.joinWaitMinutes === minutes" :disabled="busy"
+                :class="policy.joinWaitMinutes === minutes ? 'bg-teal-700 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'"
+                @click="policy.joinWaitMinutes = minutes"
+              >
+                {{ minutes ? minutes + ' 分钟' : '不等待' }}
+              </button>
+            </div>
+            <p class="travel-hint">
+              <template v-if="policy.joinList?.length === 0">名单为空，跳过等待。</template>
+              <template v-else-if="policy.joinWaitMinutes">
+                行囊允许时先匹配同游，每分钟检查一次。最多等 {{ policy.joinWaitMinutes }} 分钟，未匹配到合适邀请就按原设置单独出发。刷新不会延长等待。
+              </template>
+              <template v-else>优先匹配当前邀请，无匹配时直接按原设置出发。</template>
+            </p>
+          </fieldset>
           <div v-if="policy.autoJoin && !policy.smart && !policy.autoDepart" class="grid gap-2 rounded-xl bg-white p-3 dark:bg-slate-800">
             <BaseSwitch v-model="policy.buyJoinFood" label="同游缺粮时补足本次行囊" />
             <label v-if="policy.buyJoinFood">每日补给上限（金币）
@@ -1296,6 +1549,15 @@ defineExpose({ refresh, busy })
   line-height: 1.6;
   color: #586878;
 }
+.guard-order li button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  min-height: 44px;
+  border-radius: .75rem;
+  font-size: 1.05rem;
+}
+.guard-order li button:enabled:hover { background: rgb(16 185 129 / 12%); }
 .dog-choice {
   border: 1px solid var(--surface-border, #dce4e5);
   border-radius: 0.875rem;

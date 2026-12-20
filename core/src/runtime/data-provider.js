@@ -212,7 +212,9 @@ function createDataProvider(deps) {
         },
 
         // ========== Farm API ==========
-        getLands: (ref) => callWorkerApi(resolveAccountId(ref), 'getLands'),
+        getLands: (ref, cachedOnly) => cachedOnly === true
+            ? callWorkerApi(resolveAccountId(ref), 'getLands', true)
+            : callWorkerApi(resolveAccountId(ref), 'getLands'),
         getSeeds: (ref) => callWorkerApi(resolveAccountId(ref), 'getSeeds'),
         getBag: (ref) => callWorkerApi(resolveAccountId(ref), 'getBag'),
         getBagSeeds: (ref) => callWorkerApi(resolveAccountId(ref), 'getBagSeeds'),
@@ -299,6 +301,7 @@ function createDataProvider(deps) {
         getActivityDiscoveryList: (ref) => callWorkerApi(resolveAccountId(ref), 'getActivityDiscoveryList'),
         // 琼酿换万金（黑布林）活动（2026-12-18 新一期）
         setQingmeiPolicy: (ref, input) => callWorkerApi(resolveAccountId(ref), 'setQingmeiPolicy', input, { _timeoutMs: 10000 }),
+        getQingmeiProgress: (ref) => callWorkerApi(resolveAccountId(ref), 'getQingmeiProgress', { _timeoutMs: 5000 }),
         getQingmeiActivity: (ref) => callWorkerApi(resolveAccountId(ref), 'getQingmeiActivity', { _timeoutMs: 30000 }),
         claimQingmeiDailySeed: (ref, input) => callWorkerApi(resolveAccountId(ref), 'claimQingmeiDailySeed', input, { _timeoutMs: 30000 }),
         startQingmeiBrew: (ref, input) => callWorkerApi(resolveAccountId(ref), 'startQingmeiBrew', input, { _timeoutMs: 30000 }),

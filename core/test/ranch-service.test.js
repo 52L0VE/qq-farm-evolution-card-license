@@ -232,6 +232,7 @@ function fixture(upgrade = false, initialTime = 1800000000000) {
   });
   network.sendMsgAsync = (...args) => f.realScene ? scene.send(...args) : send(...args);
   const make = getFriendTargets => createRanchService({ network, file: () => file, wallNow: () => f.wallNow(), stealDelay: () => f.delayMs || 0,
+    readFarmBag: async () => f.farmBag ? f.farmBag() : { item_bag: { items: [] } },
     rediscoveryMinutes: () => f.rediscoveryMinutes ?? null,
     randomInterval: (min, max) => f.randomInterval ? f.randomInterval(min, max) : Math.floor((min + max) / 2), now: () => now + gameOffset, quoteNow: () => now, canAutomate: () => allowed,
     getFriendTargets: getFriendTargets || (known => { f.usedKnownRoster = known; if (f.rosterError) throw f.rosterError; return f.friendRoster; }),
@@ -2476,7 +2477,7 @@ test('giant cub stock is opt-in, respects locks, uses the ordinary species and d
 
 test('every configured giant cub goes to its own room and consumes only its giant stack', async () => {
   const species = require('../src/gameConfig/RanchManual.json').animals.filter(row => row.giant_cub_item_id);
-  assert.equal(species.length, 27);
+  assert.equal(species.length, 35);
   for (const row of species) {
     const f = fixture();
     const coop = row.husbandry_type === '窝';
@@ -4825,4 +4826,189 @@ test('unknown buy hold is not cleared by four days alone', async () => {
   await f.service.getState();
   const after = JSON.parse(fs.readFileSync(f.file, 'utf8'));
   assert.ok(after.autoOperationHolds.pending, 'no delivery evidence for 60001');
+});
+
+test('集市核实化肥进入农场背包，须有同场回执、限购、扣费和跨场库存净增', async () => {
+  for (const key of ['success', 'empty', 'stale', 'short', 'extra', 'malformed', 'offline', 'reconnect', 'wallet', 'card', 'award', 'wrongKind', 'otherAccount', 'restore', 'piles']) {
+    const f = marketFixture();
+    f.skipMarketCredit = true;
+    f.realScene = ['success', 'empty', 'piles', 'restore'].includes(key);
+    if (key === 'restore') f.beforeWrite(() => { f.failRestore = true; });
+    const target = key === 'wrongKind' ? '7001' : '80011';
+    f.market.goods[0].item_id = target;
+    if (key === 'wallet') f.exchangePrice = 7;
+    if (key === 'card') f.mutateReply = reply => ({ ...reply, card: { ...reply.card, limit_used: 1 } });
+    if (key === 'award') f.mutateReply = reply => ({ ...reply, awards: [] });
+    let calls = 0;
+    f.farmBag = async () => {
+      calls++;
+      assert.equal(f.writes, calls - 1);
+      if (f.realScene) assert.equal(f.calls.at(-1), 'PlayerSceneLogin');
+      if (calls > 1 && key === 'offline') throw new Error('read failed');
+      if (calls > 1 && key === 'reconnect') f.reconnect();
+      if (calls > 1 && key === 'malformed') return {};
+      const delta = { stale: 0, short: 3, extra: 5 }[key] ?? 4;
+      const stock = key === 'empty' ? [] : [{ id: 80011, count: 12 }, { id: '80011', count: '10' }];
+      if (key === 'piles') stock.push({ id: 80011, count: '9007199254740993' });
+      if (calls > 1) stock.push({ id: 80011, count: delta });
+      if (calls > 1 && key === 'otherAccount') f.reconnect(43);
+      return { item_bag: { items: stock } };
+    };
+    await setOnlyAutomation(f, { ...marketRule, marketItemIds: [target] });
+    const result = await f.service.automate();
+    const verified = ['success', 'empty', 'piles'].includes(key);
+    const expected = verified ? 'confirmed' : 'unknown';
+    assert.equal(result.data?.outcome, expected, key);
+    assert.equal(calls, key === 'wrongKind' ? 0 : ['wallet', 'card', 'award', 'restore'].includes(key) ? 1 : 2, key);
+    const ledger = JSON.parse(fs.readFileSync(f.file));
+    assert.equal(Object.values(ledger.marketOrders)[0].outcome, expected, key);
+    assert.equal(ledger.lastOperation.outcome, expected);
+    assert.equal(ledger.quotes.at(-1).status, expected);
+    if (verified) {
+      assert.equal(result.data.completed, 2);
+      assert.equal(result.data.rewards[0].count, '4');
+      assert.equal(result.data.costs[0].count, '16');
+      assert.match(result.data.message, /农场背包/);
+    }
+    f.advance(31000);
+    if (key === 'restore') { f.failRestore = false; f.reconnect(); }
+    if (key === 'otherAccount') f.reconnect(42);
+    const replacement = f.make();
+    assert.equal((await replacement.getState('market')).data.market.goods[0].held, expected);
+    await replacement.automate();
+    assert.equal(f.writes, 1, key);
+    assert.equal((await replacement.getAutomation()).data.usage['exchange:7002'], '16');
+  }
+});
+
+test('农场背包首读异常时不下单，不把缺少容器算作零库存', async () => {
+  for (const first of [{}, { item_bag: { items: [{ id: 80011, count: -1 }] } }, { item_bag: { items: [{ id: 80011, count: Number.MAX_SAFE_INTEGER + 1 }] } }]) {
+    const f = marketFixture();
+    f.farmBag = async () => first;
+    await setOnlyAutomation(f, marketRule);
+    await f.service.automate();
+    assert.equal(f.writes, 0);
+    assert.equal(f.cubs.get('7002'), 30);
+  }
+});
+
+function advancedRanch(level, facility = 6001008) {
+  const f = fixture(true);
+  const manual = require('../src/services/ranch-model').metadata;
+  f.upgradeExp = manual.levels.at(-1).exp + 1000;
+  f.realScene = true;
+  f.unlockThrough = level;
+  f.goods = () => manual.goods.filter(row => row.shop_id === 5).map(row => ({
+    id: row.id, item_id: row.item_id, item_count: 1, unlocked: row.ranch_level <= f.unlockThrough, price: 30000,
+    conds: [{ type: 3, param: row.ranch_level }],
+  }));
+  const own = manual.facilities.find(row => row.facility_id === facility);
+  const i = facility > 7000000 ? 1 : 0;
+  const target = f.facilities[i];
+  Object.assign(target, { facility_id: facility, level: own.level, capacity: own.capacity, module_type: i ? 8 : facility >= 6002000 ? 7 : 6 });
+  if (target.ranch) target.ranch.capacity = own.capacity;
+  f.upgradeInput = { facilityId: target.instance_id };
+  f.readLevels = () => f.calls.filter(method => method === 'ShopInfo').length;
+  return f;
+}
+
+test('高等级窝、棚和牧草机在当前场景预算内核实等级，升级前复核，确认后不重复提交', async () => {
+  for (const [id, through] of [[6001008, 67], [6001009, 77], [6002008, 75], [6002009, 85], [7001008, 72], [7001009, 82]]) {
+    const f = advancedRanch(through, id);
+    const result = await f.service.getState('overview');
+    assert(result.ok, result.error);
+    const current = result.data.facilities.find(x => x.id === f.upgradeInput.facilityId);
+    assert.equal(result.data.level, through);
+    assert(current.upgrade.canStart, current.upgrade.reason);
+    assert.equal(current.maxLevel, 10);
+    assert.equal(f.readLevels(), 1);
+    assert.equal((await f.service.getState('animals')).data.level, through);
+    assert.equal(f.readLevels(), 1);
+    const quote = await f.service.prepare('upgrade', f.upgradeInput);
+    assert(quote.ok, quote.error);
+    assert.equal(f.readLevels(), 2);
+    const success = await f.service.execute(quote.data.id);
+    assert(success.ok && success.data.outcome === 'confirmed', success.error || success.data?.outcome);
+    assert.equal(f.readLevels(), 3);
+    await f.service.execute(quote.data.id);
+    assert.equal(f.writes, 1);
+    assert.equal(f.calls.at(-1), 'PlayerSceneLogin');
+  }
+});
+
+test('高级牧场不跨号或跨经验复用资格，资格撤回、商店不完整和断线时不花金券', async () => {
+  const f = advancedRanch(87);
+  const read = async () => {
+    const result = await f.service.getState('animals');
+    assert(result.ok, result.error);
+    return result.data.level;
+  };
+  assert.equal(await read(), 87);
+  assert.equal((await f.service.getState('tasks')).data.level, 87);
+  assert.equal(f.readLevels(), 1);
+  f.reconnect('81'); f.unlockThrough = 72;
+  assert.equal((await f.service.getState('tasks')).data.level, 65);
+  assert.equal(f.readLevels(), 1);
+  assert.equal(await read(), 72);
+  f.upgradeExp++; f.unlockThrough = 77;
+  assert.equal(await read(), 77);
+  f.advance(61000); f.unlockThrough = 82;
+  assert.equal(await read(), 82);
+  assert.equal(f.readLevels(), 4);
+  const quote = await f.service.prepare('upgrade', f.upgradeInput);
+  assert(quote.ok, quote.error);
+  f.unlockThrough = 65;
+  assert.equal((await f.service.execute(quote.data.id)).ok, false);
+  assert.equal(await read(), 65);
+  f.goods = () => [];
+  assert.equal((await f.service.prepare('upgrade', f.upgradeInput)).ok, false);
+  f.onRead = method => { if (method === 'ShopInfo') throw new Error('unavailable'); };
+  assert.equal((await f.service.prepare('upgrade', f.upgradeInput)).ok, false);
+  assert.equal(f.writes, 0);
+});
+
+test('普通等级与早期建筑无需补查商店，缺少场景地块时优先预留农场恢复额度', async () => {
+  const f = advancedRanch(87);
+  f.upgradeExp = 40000;
+  const normal = await f.service.getState('overview');
+  assert(normal.ok, normal.error);
+  assert.equal(f.readLevels(), 0);
+  const early = advancedRanch(87, 6001001);
+  assert.equal((await early.service.prepare('upgrade', early.upgradeInput)).ok, true);
+  assert.equal(early.readLevels(), 0);
+  const noCells = advancedRanch(87);
+  noCells.realScene = false;
+  const snapshot = await noCells.service.getState('animals');
+  assert(snapshot.ok && !snapshot.data.facilities[0].upgrade.canStart);
+  assert.equal(noCells.readLevels(), 0);
+  assert.equal(noCells.writes, 0);
+});
+
+test('九到十级托管按真实升级量级预留金券，超预算不启动，完成后到目标停止', async () => {
+  for (const [id, gate, price] of [[6001009, 77, 11700000], [6002009, 85, 11700000], [7001009, 82, 4686000]]) {
+    const f = advancedRanch(gate, id);
+    f.wallNow = f.time;
+    f.gold(price + 750000);
+    f.upgradeCost = price;
+    const policy = { ...automaticUpgrade, upgradeFacilityId: f.upgradeInput.facilityId, upgradeTargetLevel: 10,
+      upgradeDailyLimit: price, upgradeReserve: 750000 };
+    await setOnlyAutomation(f, { ...policy, upgradeDailyLimit: price - 1 });
+    await f.service.automate();
+    assert.equal(f.writes, 0);
+    await setOnlyAutomation(f, { ...policy, upgradeReserve: 750001 });
+    await f.service.automate();
+    assert.equal(f.writes, 0);
+    await setOnlyAutomation(f, policy);
+    const started = await f.service.automate();
+    assert.equal(started.data?.action, 'upgrade', JSON.stringify(started).slice(0, 300));
+    assert.equal(f.writes, 1);
+    f.advance(12000);
+    const finish = await f.service.automate();
+    assert.equal(finish.data?.action, 'completeUpgrade');
+    assert.equal(f.facilities.find(x => x.instance_id === f.upgradeInput.facilityId).level, 10);
+    f.advance(31000);
+    await f.service.automate();
+    assert.equal(f.writes, 2);
+    assert.equal(f.calls.filter(method => method === 'UpgradeBuilding').length, 1);
+  }
 });

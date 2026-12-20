@@ -56,6 +56,11 @@ function setup(t) {
     f.writes.push([method, input]);
     if (f.rejected) throw f.rejected;
     if (f.response) return f.response(method, input);
+    if (method === 'WithdrawDog') {
+      const dog = f.guard;
+      f.guard = 0;
+      return { dog };
+    }
     if (method === 'DeployDog') {
       f.guard = input.dog;
       return { dog: f.guard };
@@ -733,8 +738,9 @@ test('换岗后先核对保护与新守卫，再让原守卫出发，一轮只�
   assert.deepEqual(f.writes.map(([k, v]) => [k, v.dog]), [['DeployDog', 90002], ['PlaceItem', 90001]]);
   assert.equal(f.guard, 90002);
 });
-test('休息、未拥有、原守卫和状态不全的宠物均不能手动换岗', async t => {
+test('出游、未拥有、原守卫和状态不全的宠物均不能手动换岗', async t => {
   const f = rotation(t);
+  f.data.trip.roster[0].state = 2;
   for (const dogId of [90001, 90003]) await assert.rejects(f.act({ action: 'guard', dogId }));
   f.unowned = 90002;
   await assert.rejects(f.act({ action: 'guard', dogId: 90002 }));
@@ -862,4 +868,313 @@ test('a current pending reward bundle wins over old atlas flags and missing cloc
   f.now += 90;
   await f.make().tick(() => true);
   assert.deepEqual(f.writes.map(([method]) => method), ['ClaimSettle']);
+});
+
+test('休息中的宠物可直接看家，不会顺便出游、撤岗、喂食或消耗卡片', async t => {
+  for (const state of [0, 3, 4]) {
+    const f = rotation(t);
+    f.data.trip.roster[0].state = state;
+    f.data.trip.owned[2].until = f.now + 600;
+    const before = (await f.api.panel()).travel;
+    assert.equal(before.dogs[2].state, 'rest');
+    assert(before.guard.available.includes(90003));
+    await assert.rejects(f.act({ ...f.depart, dogId: 90003 }));
+    const result = await f.act({ action: 'guard', dogId: 90003 });
+    assert.equal(result.travel.guard.current, 90003);
+    assert.equal(result.travel.guard.seconds, 1800);
+    assert.equal(result.travel.dogs[2].canLeave, false);
+    assert.deepEqual(f.writes, [['DeployDog', { dog: 90003 }]]);
+  }
+});
+
+test('独立看家优先级支持比熊首选，已在岗不重复派遣，即使出游首选也不轮换走', async t => {
+  const f = rotation(t);
+  f.data.trip.owned.push({ dog: 90031 });
+  const priority = [90031, 90003];
+  const p = await f.configure({ rotateGuard: true, guardPriority: priority, dogPriority: [90031, 90002] });
+  priority.reverse();
+  assert.deepEqual(p.policy.guardPriority, [90031, 90003]);
+  assert.equal((await f.api.panel()).travel.plan.dogId, 90031);
+  const after = await f.api.tick(() => true);
+  assert.equal(after.travel.guard.current, 90031);
+  assert.equal(after.travel.dogs.find(x => x.id === 90031).name, '比熊犬');
+  f.api = f.make();
+  await f.api.tick(() => true);
+  assert.deepEqual(f.writes, [['DeployDog', { dog: 90031 }]]);
+  await f.configure({ autoDepart: true });
+  await f.api.tick(() => true);
+  assert.deepEqual(f.writes.map(([k, v]) => [k, v.dog]), [['DeployDog', 90031], ['PlaceItem', 90002]]);
+  assert.equal(f.guard, 90031);
+});
+
+test('首选在途中就由休息中的次选看家，首选回来后接班，保护时长不变', async t => {
+  const f = rotation(t);
+  f.data.trip.owned.push({ dog: 90031 });
+  f.data.trip.roster.push({ dog: 90031, state: 2 });
+  await f.configure({ rotateGuard: true, guardPriority: [90031, 90003] });
+  await f.api.tick(() => true);
+  assert.equal(f.guard, 90003);
+  await f.api.tick(() => true);
+  assert.equal(f.writes.length, 1);
+  f.data.trip.roster[1].state = 4;
+  await f.api.tick(() => true);
+  await f.api.tick(() => true);
+  assert.equal(f.guard, 90031);
+  assert.deepEqual(f.writes.map(([k, v]) => [k, v.dog]), [['DeployDog', 90003], ['DeployDog', 90031]]);
+  assert.equal((await f.api.panel()).travel.guard.seconds, 1800);
+});
+
+test('显式看家顺序全部不可用保留原守卫，停用、无保护记录及冷却期不切换', async t => {
+  const f = rotation(t);
+  const original = f.guardInfo;
+  await f.configure({ rotateGuard: true, guardPriority: [99000], dogPriority: [90001] });
+  await f.api.tick(() => true);
+  await f.configure({ rotateGuard: false, guardPriority: [90003] });
+  await f.api.tick(() => true);
+  f.guardInfo = undefined;
+  await f.configure({ rotateGuard: true });
+  await f.api.tick(() => true);
+  f.guardInfo = original;
+  f.unowned = 90003;
+  await f.api.tick(() => true);
+  assert.equal(f.writes.length, 0);
+  f.unowned = 0;
+  f.rejected = Object.assign(new Error('business'), { isServerBusinessError: true, serverErrorCode: 1200033 });
+  await f.api.tick(() => true);
+  await f.api.tick(() => true);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.guard, 90001);
+});
+
+test('未知、重复、准备出发或不在保护名单中的宠物不因有休息时间而获得资格', async t => {
+  for (const state of [1, 2, 9, 'broken', 'repeat', 'duplicate']) {
+    const f = rotation(t);
+    f.data.trip.owned[2].until = f.now + 600;
+    if (state === 'duplicate') f.data.trip.owned.push({ dog: 90003 });
+    else if (state === 'repeat') f.data.trip.roster.push({ dog: 90003, state: 2 });
+    else f.data.trip.roster[0].state = state;
+    const p = await f.api.panel();
+    if (state === 'duplicate') {
+      assert.equal(p.travel, undefined);
+      assert.match(p.notice, /无法读取行程/);
+      await assert.rejects(f.api.action({ stamp: 'stale', action: 'guard', dogId: 90003 }), /无法核对/);
+      assert.equal(f.writes.length, 0);
+      continue;
+    }
+    assert.ok(p.travel, String(state));
+    assert.equal(p.travel.guard.available.includes(90003), false, String(state));
+    await assert.rejects(f.act({ action: 'guard', dogId: 90003 }));
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('首选看家必须二次确认当前名单，同游静默期间不切换，非法顺序不保存', async t => {
+  const f = rotation(t);
+  for (const guardPriority of [[90002, 90002], [0], ['90002'], { id: 90002 }, Array.from({length: 33}, (_, i) => i + 1)])
+    await assert.rejects(f.configure({ guardPriority }));
+  await f.configure({ guardPriority: [90003, 90002], rotateGuard: true, autoClaim: true, quietTravel: true });
+  await f.api.tick(() => true, { quietTrip: true });
+  assert.equal(f.writes.length, 0);
+  const original = f.guardInfo;
+  let reads = 0;
+  f.guardInfo = () => { f.unowned = ++reads === 1 ? 90003 : 0; return original(); };
+  const changed = await f.api.tick(() => true);
+  assert(changed.changed);
+  assert.equal(f.writes.length, 0);
+  f.guardInfo = original;
+  await f.api.tick(() => true);
+  assert.deepEqual(f.writes, [['DeployDog', { dog: 90003 }]]);
+});
+
+test('旧换岗设置只剩休息宠物接班时自动使用它，原守卫仍按出游优先级出发', async t => {
+  const f = rotation(t);
+  f.unowned = 90002;
+  await f.configure({ rotateGuard: true, autoDepart: true, dogPriority: [90001] });
+  await f.api.tick(() => true);
+  assert.equal(f.guard, 90003);
+  await f.api.tick(() => true);
+  assert.deepEqual(f.writes.map(([k, v]) => [k, v.dog]), [['DeployDog', 90003], ['PlaceItem', 90001]]);
+});
+
+test('单开指定看家不依赖免费初始行囊，也不会代领或购买', async t => {
+  const f = rotation(t);
+  f.data.starter = { pending: true };
+  await f.configure({ rotateGuard: true, guardPriority: [90003] });
+  await f.api.tick(() => true);
+  await f.api.tick(() => true);
+  assert.deepEqual(f.writes, [['DeployDog', { dog: 90003 }]]);
+  assert.equal(f.guard, 90003);
+});
+
+test('静默与换岗冷却期留出看家首选，有其他空闲宠物才自动出游', async t => {
+  for (const smart of [true, false]) {
+    for (const extra of [true, false]) {
+      const f = rotation(t);
+      if (extra) f.data.trip.owned.push({ dog: 90031 });
+      const { policy, revision } = await f.api.panel();
+      await f.api.configure({ revision, acceptGold: true, policy: { ...policy, rotateGuard: true,
+        guardPriority: [90002], dogPriority: [90002], autoDepart: true, quietTravel: true, smart } });
+      const panel = await f.api.panel();
+      assert.equal(panel.travel.reservedGuard, 90002);
+      await f.api.tick(() => true, { quietTrip: true });
+      if (extra) {
+        assert.deepEqual(f.writes.map(([k, v]) => [k, v.dog]), [['PlaceItem', 90031]]);
+        continue;
+      }
+      assert.equal(f.writes.length, 0);
+      f.rejected = Object.assign(new Error('business'), { isServerBusinessError: true, serverErrorCode: 1200033 });
+      await f.api.tick(() => true);
+      f.rejected = null;
+      await f.api.tick(() => true);
+      assert.deepEqual(f.writes, [['DeployDog', { dog: 90002 }]]);
+      f.now += 301;
+      await f.api.tick(() => true);
+      assert.equal(f.guard, 90002);
+      assert.deepEqual(f.writes, Array.from({ length: 2 }, () => ['DeployDog', { dog: 90002 }]));
+    }
+  }
+});
+
+test('首选看家换岗回执丢失时重启后仍不重复换岗、不送出游，重新读到守卫才放行', async t => {
+  const f = rotation(t);
+  await f.configure({ rotateGuard: true, guardPriority: [90002], autoDepart: true });
+  f.rejected = new Error('timeout');
+  await f.api.tick(() => true);
+  f.rejected = null;
+  f.now += 301;
+  f.api = f.make();
+  const pending = await f.api.tick(() => true);
+  assert.equal(pending.travel.canStart, false);
+  assert.equal(pending.travel.guardChanging, true);
+  assert.deepEqual(f.writes, [['DeployDog', { dog: 90002 }]]);
+  f.guard = 90002;
+  assert.equal((await f.api.tick(() => true)).travel.guardChanging, undefined);
+  await f.api.tick(() => true);
+  assert.deepEqual(f.writes.map(([k, v]) => [k, v.dog]), [['DeployDog', 90002], ['PlaceItem', 90001]]);
+});
+
+async function travelFirst(f, changes = {}) {
+  const { policy, revision } = await f.api.panel();
+  return f.api.configure({ revision, acceptGuardGap: true, acceptGold: true, policy: { ...policy, autoDepart: true,
+    rotateGuard: true, travelFirst: true, guardPriority: [90001], dogPriority: [90001], ...changes } });
+}
+const writes = f => f.writes.map(([key, body]) => [key, body.dog ?? 0]);
+
+test('出游优先只在具名名单和专门确认后启用，收回接口使用无内容请求', async t => {
+  const f = rotation(t);
+  const choice = { autoDepart: true, rotateGuard: true, travelFirst: true, guardPriority: [90001], dogPriority: [90001] };
+  await assert.rejects(f.configure(choice), /看家|无人/);
+  for (const changes of [{ guardPriority: [] }, { guardPriority: null }, { rotateGuard: false }, { travelFirst: 'true' }])
+    await assert.rejects(travelFirst(f, changes));
+  assert.equal((await travelFirst(f)).policy.travelFirst, true);
+  await assert.rejects(f.configure({ guardPriority: [90002] }), /看家|无人/);
+  assert.equal((await f.configure({ travelFirst: false })).policy.travelFirst, undefined);
+  assert.deepEqual(f.writes, []);
+  const result = await rpc('WithdrawDog', {}, async (service, method, body) => {
+    assert.equal(service, 'gamepb.dogpb.DogService');
+    assert.equal(method, 'WithdrawDog');
+    assert.equal(body.byteLength, 0);
+    return { body: type('GuardAssignment').encode({ dog: 90001 }).finish() };
+  });
+  assert.equal(Number(result.dog), 90001);
+});
+
+test('出游优先单只看家名单允许首选出发，归来休息期间自动看家', async t => {
+  for (const smart of [true, false]) {
+    const f = rotation(t);
+    await travelFirst(f, { smart });
+    const p = await f.api.tick(() => true);
+    assert.equal(p.travel.guard.current, 0);
+    assert.equal(p.travel.guardDispatch, true);
+    assert.deepEqual(writes(f), [['WithdrawDog', 0]]);
+    f.api = f.make();
+    f.now += 5;
+    await f.api.tick(() => true);
+    assert.deepEqual(writes(f), [['WithdrawDog', 0], ['PlaceItem', 90001]]);
+    await f.api.tick(() => true);
+    assert.equal(f.guard, 0);
+    assert.equal(f.writes.length, 2);
+    f.data.trip.roster = [{ dog: 90001, state: 3 }];
+    f.data.trip.owned[0].until = f.now + 800;
+    delete f.data.trip.start; delete f.data.trip.end;
+    delete f.data.luggage; delete f.data.serial;
+    await f.api.tick(() => true);
+    assert.equal(f.guard, 90001);
+    assert.deepEqual(writes(f).slice(2), [['DeployDog', 90001]]);
+  }
+});
+
+test('出游优先双宠冲突时先交给休息中的备选，收回回执与派遣不在同一轮', async t => {
+  const f = rotation(t);
+  await travelFirst(f, { guardPriority: [90001, 90003] });
+  await f.api.tick(() => true);
+  assert.deepEqual(writes(f), [['DeployDog', 90003]]);
+  await f.api.tick(() => true);
+  await f.api.tick(() => true);
+  assert.deepEqual(writes(f), [['DeployDog', 90003], ['PlaceItem', 90001]]);
+  assert.equal(f.seconds, 1800);
+});
+
+test('出游优先在出发未发出、明确拒绝、行囊改变或窗口过期后优先恢复守卫', async t => {
+  for (const fail of ['rejected', 'unsent', 'empty', 'expired', 'different']) {
+    const f = rotation(t);
+    await travelFirst(f);
+    await f.api.tick(() => true);
+    assert.equal(f.guard, 0);
+    if (fail === 'empty') f.data.inventory = [];
+    if (fail === 'expired') f.now += 90;
+    if (fail === 'different') f.data.inventory[0].id = 8010014;
+    if (['rejected', 'unsent'].includes(fail)) {
+      f.rejected = Object.assign(new Error('refusal'), fail === 'rejected'
+        ? { isServerBusinessError: true, serverErrorCode: 1049008 }
+        : { isLocalRequestRejection: true, outcome: 'not_sent' });
+    }
+    await f.api.tick(() => true);
+    f.rejected = null;
+    f.api = f.make();
+    f.now += 5;
+    await f.api.tick(() => true);
+    assert.equal(f.guard, 90001, fail);
+    assert.equal(f.writes.filter(([k]) => k === 'WithdrawDog').length, 1);
+    assert.equal(f.writes.filter(([k]) => k === 'PlaceItem').length, ['rejected', 'unsent'].includes(fail) ? 1 : 0);
+  }
+});
+
+test('出游优先不会因缺粮、只设看家、静默、守卫休息或资料不完整提前撤岗', async t => {
+  for (const mode of ['empty', 'quiet', 'manual', 'rest', 'incomplete', 'wrongToy', 'pending']) {
+    const f = rotation(t);
+    await travelFirst(f, { dogId: 90001, autoDepart: mode !== 'manual', quietTravel: mode === 'quiet',
+      toyId: mode === 'wrongToy' ? 70110000 : 0 });
+    if (mode === 'empty') f.data.inventory = [];
+    if (mode === 'rest') f.data.trip.owned[0].until = f.now + 120;
+    if (mode === 'incomplete') f.guardInfo = undefined;
+    if (mode === 'pending') f.data.starter = { pending: true };
+    await f.api.tick(() => true, { quietTrip: mode === 'quiet' });
+    assert(!f.writes.some(([m]) => ['WithdrawDog', 'DeployDog', 'PlaceItem'].includes(m)), mode);
+    assert.equal(f.guard, 90001);
+  }
+});
+
+test('出游优先收回无回执时，旧守卫仍在就不重发或擅自派别的宠物', async t => {
+  const f = rotation(t);
+  await travelFirst(f);
+  f.rejected = new Error('timeout');
+  await f.api.tick(() => true);
+  f.rejected = null;
+  f.api = f.make();
+  await f.api.tick(() => true);
+  assert.deepEqual(writes(f), [['WithdrawDog', 0]]);
+  f.now += 130;
+  f.guard = 0;
+  await f.api.tick(() => true);
+  await f.api.tick(() => true);
+  assert.deepEqual(writes(f), [['WithdrawDog', 0], ['DeployDog', 90001]]);
+});
+
+test('出游优先已有空闲首选时直接出发，其他守卫不撤回，之后补上名单看家宠物', async t => {
+  const f = rotation(t);
+  await travelFirst(f, { guardPriority: [90002, 90003], dogPriority: [90002] });
+  await f.api.tick(() => true);
+  await f.api.tick(() => true);
+  assert.deepEqual(writes(f), [['PlaceItem', 90002], ['DeployDog', 90003]]);
 });

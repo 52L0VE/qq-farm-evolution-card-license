@@ -18,7 +18,8 @@ const { recordOperation } = require('./stats');
 const { recordEvent } = require('./daily-events');
 const { createScheduler } = require('./scheduler');
 const { getAllLands, harvest, farming, unlockLand, upgradeLand } = require('./farm-api');
-const { analyzeLands, getCurrentPhase, resolveRemovableHarvestedLands, buildLandMap, getDisplayLandContext } = require('./farm-land-analyzer');
+const { analyzeLands, getCurrentPhase, resolveRemovableHarvestedLands, buildLandMap, getDisplayLandContext,
+  invalidatePanelLandsCache, capturePanelUpdate } = require('./farm-land-analyzer');
 const { runFertilizerByConfig } = require('./farm-fertilizer');
 const { autoPlantEmptyLands } = require('./planting-service');
 const { startFertilizerBuyCheckTimer, stopFertilizerBuyCheckTimer } = require('./farm-scheduler');
@@ -329,6 +330,7 @@ async function performOwnHarvest(landIds, options = {}) {
     }
     // 成功收获即结束旧茬；即使两次巡田之间已同种补种，也不得比较旧基线。
     for (const landId of ids) ownNudgeLandSnapshots.delete(landId);
+    invalidatePanelLandsCache?.();
     if (options.priority || getPauseRemainMs(process.env.FARM_ACCOUNT_ID || '') > 0) addPendingReplant(ids);
     reconcileOwnMaturityAfterHarvest(ids, reply);
     const dueAt = Number(options.dueAt) || 0;
@@ -345,7 +347,14 @@ async function performOwnHarvest(landIds, options = {}) {
       try { require('./ranch-service').onGrassHarvest(); }
       catch { /* A missed wake-up is covered by the regular ranch patrol. */ }
     }
+    // Only the acknowledged plots and product types are useful to
+    // listeners. Keep inventory instances and the raw reply local.
+    const cropIds = sentCrops.filter(([id]) => ids.includes(id)).map(([, , crop]) => crop.plantId);
+    const fruitIds = (Array.isArray(reply?.items) ? reply.items : [])
+      .filter(item => toNum(item?.count) > 0).map(item => toNum(item.id));
     networkEvents.emit('farmHarvested', {
+      cropIds: [...new Set(cropIds.filter(id => id > 0))],
+      fruitIds: [...new Set(fruitIds.filter(id => id > 0))],
       count: ids.length,
       landIds: [...ids],
       opType: options.opType || 'harvest',
@@ -426,8 +435,10 @@ async function harvestOwnAtMaturity() {
       }
       // Harvest can start another season: query before removing or planting anything.
       scope.phase = 'snapshot'; scope.landIds = [...ownQuietState.pending];
+      const updateHarvest = capturePanelUpdate?.(ownQuietState.pending);
       const snapshot = await getAllLands();
       if (!Array.isArray(snapshot.lands) || !snapshot.lands.length) throw new Error('收后土地快照暂不可用');
+      updateHarvest?.(snapshot);
       const analysis = analyzeLands(snapshot.lands, false);
       rememberOwnLands(snapshot.lands); replaceOwnMaturitySchedule(snapshot.lands, analysis);
       const targets = new Set(ownQuietState.pending);
@@ -446,8 +457,13 @@ async function harvestOwnAtMaturity() {
         const retryBagOnly = ownQuietState.bagOnly;
         // The scoped BuyGoods sender persists bagOnly immediately before a real purchase attempt.
         // Earlier read/removal failures must not disable future seed purchases.
-        const result = await autoPlantEmptyLands(dead, empty, snapshot.lands,
-          { ownQuietPriority: true, bagOnly: retryBagOnly });
+        let result;
+        try {
+          result = await autoPlantEmptyLands(dead, empty, snapshot.lands,
+            { ownQuietPriority: true, bagOnly: retryBagOnly });
+        } finally {
+          invalidatePanelLandsCache?.();
+        }
         const planted = result?.plantedLands || [];
         if (planted.length) {
           ownQuietState.fertilizerPending = [...new Set([...ownQuietState.fertilizerPending, ...planted])];
@@ -455,8 +471,10 @@ async function harvestOwnAtMaturity() {
         }
         scope.phase = 'snapshot'; scope.landIds = [...targets];
         // Fresh post-plant maturity is required for a second crop inside the same quiet window.
+        const updateReplant = capturePanelUpdate?.(targets);
         const after = await getAllLands();
         if (!Array.isArray(after.lands) || !after.lands.length) throw new Error('补种后土地快照暂不可用');
+        updateReplant?.(after);
         const fresh = analyzeLands(after.lands, false);
         rememberOwnLands(after.lands); replaceOwnMaturitySchedule(after.lands, fresh);
         const remaining = new Set([...fresh.empty, ...fresh.dead]);
@@ -678,7 +696,9 @@ async function runFarmOperation(opType, options = {}) {
     const shouldRefresh2x2 = shouldRefresh2x2Plan && getPrioritize2x2Crops();
     if (deadLands.length > 0 || emptyLands.length > 0 || shouldRefresh2x2) {
       try {
-        const plantResult = await autoPlantEmptyLands(deadLands, emptyLands, lands, { automatic: opType === 'all' });
+        const plantResult = await autoPlantEmptyLands(deadLands, emptyLands, lands, {
+          automatic: opType === 'all', allowEventPurchase: opType === 'all' && options.automatic === true,
+        });
         const removedCount = Number(plantResult && plantResult.removedCount) || 0;
         const plantedCount = Number(plantResult && (plantResult.occupiedCount || plantResult.plantedCount)) || 0;
         if (removedCount > 0) {

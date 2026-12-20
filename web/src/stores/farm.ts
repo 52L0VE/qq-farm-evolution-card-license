@@ -15,6 +15,7 @@ export interface Land {
   status: string
   matureInSec: number
   matureAtSec?: number
+  localMaturityMs?: number
   phaseStartTime?: number
   phaseEndTime?: number
   needWater?: boolean
@@ -28,6 +29,7 @@ export const useFarmStore = defineStore('farm', () => {
   const seeds = ref<any[]>([])
   const summary = ref<any>({})
   const loading = ref(false)
+  const harvestUpdatedAt = ref(0)
   let landsReadSequence = 0
   const dogSkillGiftPendingCount = ref(0)
   const dogSkillGiftLoading = ref(false)
@@ -39,6 +41,7 @@ export const useFarmStore = defineStore('farm', () => {
     lands.value = []
     seeds.value = []
     summary.value = {}
+    harvestUpdatedAt.value = 0
     dogSkillGiftPendingCount.value = 0
     dogSkillGiftError.value = ''
   }
@@ -49,22 +52,35 @@ export const useFarmStore = defineStore('farm', () => {
     return currentId === String(accountId)
   }
 
-  async function fetchLands(accountId: string, errorFeedback: 'global' | 'consumer' = 'global') {
-    if (!accountId)
+  async function fetchLands(accountId: string, errorFeedback: 'global' | 'consumer' = 'global', cachedOnly = false) {
+    if (!accountId || (cachedOnly && loading.value))
       return false
     const requestedId = String(accountId)
     const sequence = ++landsReadSequence
     loading.value = true
     try {
       const { data } = await api.get('/api/lands', {
+        ...(cachedOnly ? { params: { cachedOnly: '1' } } : {}),
         errorFeedback,
         headers: { 'x-account-id': accountId },
       })
       if (sequence !== landsReadSequence || !isCurrentAccount(requestedId))
         return false
-      if (data && data.ok) {
-        lands.value = data.data.lands || []
+      if (data?.ok && Array.isArray(data.data?.lands)) {
+        // Pair the absolute game deadline with the clock on this response,
+        // even if the underlying land snapshot is almost a minute old.
+        const server = data.data.serverTimeSec
+        const received = Date.now()
+        lands.value = data.data.lands.map((land: Land) => {
+          const due = Number(land.matureAtSec)
+          if (land.status !== 'growing' || !Number.isSafeInteger(server) || server <= 0 || !Number.isSafeInteger(due) || due <= 0)
+            return land
+          return { ...land, matureInSec: Math.max(0, due - server), localMaturityMs: received + (due - server) * 1000 }
+        })
         summary.value = data.data.summary || {}
+        const at = data.data.harvestUpdatedAt
+        if (Number.isSafeInteger(at) && at > harvestUpdatedAt.value)
+          harvestUpdatedAt.value = at
         return true
       }
       return false
@@ -182,6 +198,7 @@ export const useFarmStore = defineStore('farm', () => {
     lands,
     summary,
     seeds,
+    harvestUpdatedAt,
     loading,
     dogSkillGiftPendingCount,
     dogSkillGiftLoading,
