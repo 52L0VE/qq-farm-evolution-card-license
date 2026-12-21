@@ -30,6 +30,7 @@ function registerAdminAuthRoutes({
   requireAdminToken,
   createAdminSession,
   updateAdminSessions,
+  invalidateAdminSessions,
 }) {
   app.post("/api/login", (req, res) => {
     const { username, password } = req.body || {};
@@ -107,9 +108,11 @@ function registerAdminAuthRoutes({
           .json({ ok: false, error: "账号已过期，请续费后重新登录" });
       }
     }
-
+    const token = createAdminSession(validationResult, {
+      temporarySession: req.body.temporarySession === true,
+    });
+    if (!token) return res.status(401).json({ ok: false, error: "用户名或密码错误" });
     userStore.addLoginLog("login_success", username, null, ip, userAgent);
-    const token = createAdminSession(validationResult);
     return res.json({
       ok: true,
       data: {
@@ -309,6 +312,7 @@ function registerAdminAuthRoutes({
     }
 
     const result = userStore.changePassword(username, oldPassword, newPassword);
+    if (result.ok) invalidateAdminSessions(session => session.username === username);
     res.json(result);
   });
 }

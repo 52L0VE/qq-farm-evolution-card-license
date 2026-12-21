@@ -59,10 +59,12 @@ async function performLoad() {
         getResourcePath('proto', 'corepb.proto'),
         getResourcePath('proto', 'shoppb.proto'),
         getResourcePath('proto', 'friendpb.proto'),
+        getResourcePath('proto', 'closefriendpb.proto'),
         getResourcePath('proto', 'visitpb.proto'),
         getResourcePath('proto', 'notifypb.proto'),
         getResourcePath('proto', 'taskpb.proto'),
         getResourcePath('proto', 'itempb.proto'),
+        getResourcePath('proto', 'paypb.proto'),
         getResourcePath('proto', 'emailpb.proto'),
         getResourcePath('proto', 'mallpb.proto'),
         getResourcePath('proto', 'redpacketpb.proto'),
@@ -186,6 +188,8 @@ async function performLoad() {
     resolved.ClaimShareRewardReply = newRoot.lookupType('gamepb.sharepb.ClaimShareRewardReply');
     resolved.GetIllustratedListV2Request = newRoot.lookupType('gamepb.illustratedpb.GetIllustratedListV2Request');
     resolved.GetIllustratedListV2Reply = newRoot.lookupType('gamepb.illustratedpb.GetIllustratedListV2Reply');
+    resolved.IllustratedTypeRequest = newRoot.lookupType('gamepb.illustratedpb.IllustratedTypeRequest');
+    resolved.GetIllustratedLevelListV2Reply = newRoot.lookupType('gamepb.illustratedpb.GetIllustratedLevelListV2Reply');
     resolved.ClaimAllRewardsV2Request = newRoot.lookupType('gamepb.illustratedpb.ClaimAllRewardsV2Request');
     resolved.ClaimAllRewardsV2Reply = newRoot.lookupType('gamepb.illustratedpb.ClaimAllRewardsV2Reply');
     resolved.CoreItem = newRoot.lookupType('corepb.Item');
@@ -226,6 +230,8 @@ async function performLoad() {
     resolved.ActivityStarRecordInfo = newRoot.lookupType('gamepb.activitypb.StarRecordInfo');
     resolved.ActivityStarRecordClaimResult = newRoot.lookupType('gamepb.activitypb.StarRecordClaimResult');
     // 好友
+    resolved.CheckIntimacyWeeklyLimitRequest = newRoot.lookupType('gamepb.closefriendpb.CheckIntimacyWeeklyLimitRequest');
+    resolved.CheckIntimacyWeeklyLimitReply = newRoot.lookupType('gamepb.closefriendpb.CheckIntimacyWeeklyLimitReply');
     resolved.GetAllFriendsRequest = newRoot.lookupType('gamepb.friendpb.GetAllRequest');
     resolved.GetAllFriendsReply = newRoot.lookupType('gamepb.friendpb.GetAllReply');
     resolved.GetApplicationsRequest = newRoot.lookupType('gamepb.friendpb.GetApplicationsRequest');
@@ -282,6 +288,9 @@ async function performLoad() {
     resolved.InteractRecordsRequest = newRoot.lookupType('gamepb.interactpb.InteractRecordsRequest');
     resolved.InteractRecordsReply = newRoot.lookupType('gamepb.interactpb.InteractRecordsReply');
     resolved.ItemNotify = newRoot.lookupType('gamepb.itempb.ItemNotify');
+    resolved.GetRechargeInfoRequest = newRoot.lookupType('gamepb.paypb.GetRechargeInfoRequest');
+    resolved.GetRechargeInfoReply = newRoot.lookupType('gamepb.paypb.GetRechargeInfoReply');
+    resolved.RechargeInfoNotify = newRoot.lookupType('gamepb.paypb.RechargeInfoNotify');
     resolved.GoodsUnlockNotify = newRoot.lookupType('gamepb.shoppb.GoodsUnlockNotify');
     resolved.TaskInfoNotify = newRoot.lookupType('gamepb.taskpb.TaskInfoNotify');
 

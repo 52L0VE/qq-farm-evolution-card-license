@@ -126,12 +126,19 @@ test('the ranch tab distinguishes balances, progress and daily receipts, includi
   show({ ...snap, level: 82, levelCub: '安哥拉兔', exp: '8100000', currentExp: null, neededExp: null });
   assert.match(h.textOf(root), /至少\s*82\s*级.*8100000.*根据已解锁的安哥拉兔确认/s);
   assert.equal(h.findAll(root, node => node.tag === 'progress').length, 0);
+  show({ ...snap, level: 83, levelCap: 90, levelFromTask: true, exp: '8100000', currentExp: null, neededExp: null });
+  assert.match(h.textOf(root).replace(/\s+/g, ''), /上限90级至少83级.*根据牧场成长任务进度确认/);
+  show({ ...snap, level: 90, levelCap: 90, levelFromTask: true, levelState: 'max', exp: '9000000', currentExp: null, neededExp: null });
+  assert.match(h.textOf(root).replace(/\s+/g, ''), /90级已满级.*9000000/);
+  assert.doesNotMatch(h.textOf(root), /至少/);
   show(null);
   assert.doesNotMatch(h.textOf(root), /8100000|安哥拉兔|5222000|9007199254740993|2026-12-10/);
   assert.equal(h.findAll(root, node => node.tag === 'progress').length, 0);
 });
 
-test('农场和牧场倒计时使用各自的时间及成熟提示，并与当前账号同步', async () => {
+test('农场和牧场倒计时使用各自的时间及成熟提示，并与当前账号同步', async t => {
+  const at = Date.UTC(2026, 11, 21, 15, 59, 49, 900);
+  t.mock.timers.enable({ apis: ['Date'], now: at });
   const store = h.vue.reactive({ currentStatusReady: true, statusReceivedAt: Date.now(), status: {
     connection: { connected: true }, status: { platform: 'qq' },
     nextChecks: { harvestRemainSec: 3723, farmRemainSec: 32, helpRemainSec: 410, stealRemainSec: 266, stealEnabled: true },
@@ -144,8 +151,12 @@ test('农场和牧场倒计时使用各自的时间及成熟提示，并与当�
   assert.match(fs.readFileSync(path.join(h.WEB, 'src/views/Ranch.vue'), 'utf8'), /<CheckCountdowns ranch\s*\/>/);
   const farm = h.makeNode('root'), ranch = h.makeNode('root'); roots.push(farm, ranch);
   h.render(h.vue.h(card), farm); h.render(h.vue.h(card, { ranch: true }), ranch);
-  assert.match(h.textOf(farm), /最近收获.*01:02:03/s);
+  assert.match(h.textOf(farm), /最近收获.*01:01.*01:02:03/s);
   assert.match(h.textOf(ranch), /最近收获.*已到收获时间/s);
+  assert.doesNotMatch(h.textOf(ranch), /01:01/);
+  store.status.ranchNextChecks.harvestRemainSec = 10;
+  await h.flush();
+  assert.match(h.textOf(ranch), /最近收获.*23:59.*00:00:10/s);
   assert.match(h.textOf(farm), /农场.*00:00:32.*帮助.*00:06:50.*偷菜.*00:04:26/s);
   assert.doesNotMatch(h.textOf(farm), /部分好友|偷产物/);
   assert.match(h.textOf(ranch), /牧场.*00:00:19.*帮助.*00:06:50.*偷产物.*00:01:23.*部分好友成熟时刻不可见/s);
@@ -155,6 +166,7 @@ test('农场和牧场倒计时使用各自的时间及成熟提示，并与当�
   assert.match(h.textOf(ranch), /偷产物.*00:01:23/s, 'nearer background pages cannot replace the earliest known maturity');
   assert.doesNotMatch(h.textOf(ranch), /00:00:03/);
   store.currentStatusReady = false; await h.flush();
+  for (const root of [farm, ranch]) assert.doesNotMatch(h.textOf(root), /最近收获|23:59|01:01/);
   for (const root of [farm, ranch]) assert.equal((h.textOf(root).match(/--:--:--/g) || []).length, 3);
   store.currentStatusReady = true; store.status.connection.connected = false; await h.flush();
   for (const root of [farm, ranch]) assert.equal((h.textOf(root).match(/账号未登录/g) || []).length, 3);
@@ -541,6 +553,8 @@ test('ranch sale and friend switches are initially disabled and save as independ
   inputs[0].props['onUpdate:modelValue'](true);
   inputs[2].props['onUpdate:modelValue'](true);
   await h.flush();
+  assert.match(h.textOf(form), /闪耀动物的货架产物/);
+  assert.match(h.textOf(form), /闪耀成体/);
   form.props.onSubmit({ preventDefault() {} });
   await h.flush();
   const saved = f.posts.find(row => row.url.endsWith('/automation'));
@@ -1832,7 +1846,11 @@ test('ranch mischief is opt-in and saves only the chosen friend and daily limit 
   input('自动在指定好友牧场放蚊子').props['onUpdate:modelValue'](true);
   await h.flush();
   input('好友 GID').props['onUpdate:modelValue']('73');
-  input('每日上限（次）').props['onUpdate:modelValue'](2);
+  assert.equal(input('每日上限（次）'), undefined);
+  input('按游戏剩余次数').props['onUpdate:modelValue'](false);
+  await h.flush();
+  assert.equal(input('每日上限（次）').props.max, undefined);
+  input('每日上限（次）').props['onUpdate:modelValue'](8);
   await h.flush();
   form.props.onSubmit({ preventDefault() {} });
   await h.flush();
@@ -1840,7 +1858,7 @@ test('ranch mischief is opt-in and saves only the chosen friend and daily limit 
   assert.equal(saved.config.headers['x-account-id'], 'account-a');
   assert.equal(saved.body.friendMosquito, true);
   assert.equal(saved.body.mosquitoTarget, '73');
-  assert.equal(saved.body.mosquitoDailyLimit, 2);
+  assert.equal(saved.body.mosquitoDailyLimit, 8);
 });
 
 test('罐头加速和补罐分别选择，关闭策略时清除补罐授权，切号不带入未保存的设置', async () => {
@@ -2029,6 +2047,127 @@ function timedShineState() {
     { id: 1, ranchId: '11', name: '闪耀鸭', shineCubId: '67002', growReadyAtMs: '10000' },
   ], shine: { unlocked: true, animals: [], nextChange: { at: 10000, remainingMs: 5000 } } };
 }
+test('到点遇到请求预算不足，下一分钟只补读一次，真实读回前保留旧值并禁止操作', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const view of ['shine', 'animals']) {
+    const f = fixture();
+    await h.flush();
+    const reads = [];
+    const old = view === 'shine' ? timedShineState() : pastureView();
+    if (old.shine) old.shine.gifts = '4';
+    f.read(async (_url, { params }) => {
+      reads.push(params.view);
+      if (reads.length === 1) throw Object.assign(new Error(budgetError), { response: { status: 409, ...budgetDenied() } });
+      const fresh = view === 'shine' ? timedShineState() : pastureView(true);
+      if (fresh.shine) fresh.shine.gifts = '5';
+      return { data: { ok: true, data: fresh } };
+    });
+    f.store.state = old;
+    f.store.view = view;
+    await h.flush();
+    t.mock.timers.tick(10000); await h.flush();
+    assert.equal(f.store.errorCode, 'RANCH_BUDGET_BUSY');
+    assert.match(h.textOf(f.root), /正在显示上次数据，约一分钟后自动刷新一次/);
+    assert.equal(f.store.blocked, true);
+    if (view === 'shine') assert.equal(f.store.state.shine.gifts, '4');
+    t.mock.timers.tick(59999); await h.flush();
+    assert.equal(reads.length, 1);
+    t.mock.timers.tick(1); await h.flush();
+    const requestView = view === 'shine' ? 'shine' : 'overview';
+    assert.deepEqual(reads, [requestView, requestView]);
+    assert.equal(f.store.error, '');
+    assert.equal(f.store.blocked, false);
+    assert.doesNotMatch(h.textOf(f.root), /正在显示上次数据/);
+    if (view === 'shine') assert.equal(f.store.state.shine.gifts, '5');
+    t.mock.timers.tick(180000); await h.flush();
+    assert.equal(reads.length, 2);
+    assert.deepEqual(f.posts, []);
+    h.render(null, f.root);
+  }
+});
+
+test('到点补读只处理本次临时繁忙，持续繁忙、业务错误和后来发起的读取都不循环', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['busy', 'denied', 'manual', 'view', 'account', 'unmount', 'other-error', 'new-state', 'pending', 'recovery']) {
+    const f = fixture();
+    await h.flush();
+    let reads = 0;
+    f.read(async url => {
+      if (url.endsWith('/operation')) return { data: { ok: true, data: { id: 'active', outcome: 'pending' } } };
+      reads++;
+      return budgetDenied(mode === 'denied' ? { code: 'RANCH_LOCKED', error: '尚未解锁' } : {});
+    });
+    f.store.state = timedShineState();
+    f.store.view = 'shine';
+    await h.flush();
+    t.mock.timers.tick(7000); await h.flush();
+    assert.equal(reads, 1, mode);
+    if (mode === 'manual') await f.store.refresh();
+    if (mode === 'view') {
+      f.store.view = 'shop';
+      await h.flush();
+      f.store.view = 'shine';
+    }
+    if (mode === 'other-error') f.store.error = '取消未确认';
+    if (mode === 'new-state') f.store.state = timedShineState();
+    if (mode === 'pending') f.store.result = { id: 'active', outcome: 'pending' };
+    if (mode === 'recovery') f.store.state.sceneRecoveryRequired = true;
+    if (mode === 'account') {
+      f.read(async () => ({ data: { ok: true, data: state() } }));
+      f.mount('account-b');
+    }
+    if (mode === 'unmount') h.render(null, f.root);
+    await h.flush();
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(90000); await h.flush();
+    }
+    assert.equal(reads, ['busy', 'manual'].includes(mode) ? 2 : 1, mode);
+    if (mode === 'busy') assert.equal(f.store.error, budgetError);
+    if (mode === 'other-error') assert.equal(f.store.error, '取消未确认');
+    if (mode === 'denied') assert.equal(f.store.error, '尚未解锁');
+    assert.deepEqual(f.posts, []);
+    h.render(null, f.root);
+  }
+});
+
+test('到点补读在后台、确认框和保存期间暂停，回来后只读一次', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  await h.flush();
+  const doc = globalThis.document;
+  const listeners = new Set();
+  globalThis.document = { ...doc, hidden: false,
+    addEventListener(k, fn) { if (k === 'visibilitychange') listeners.add(fn); },
+    removeEventListener(k, fn) { if (k === 'visibilitychange') listeners.delete(fn); },
+  };
+  t.after(() => { h.render(null, f.root); globalThis.document = doc; });
+  let reads = 0;
+  f.read(async () => ++reads === 1 ? budgetDenied({ code: 'RANCH_FARM_PRIORITY' }) : { data: { ok: true, data: state() } });
+  f.store.state = timedShineState();
+  f.store.view = 'shine';
+  await h.flush();
+  t.mock.timers.tick(7000); await h.flush();
+  globalThis.document.hidden = true;
+  t.mock.timers.tick(60000); await h.flush();
+  assert.equal(reads, 1);
+  f.store.quote = { id: 'active', label: '确认中', costItems: [], expectedRewards: [] };
+  globalThis.document.hidden = false;
+  for (const listener of [...listeners]) listener();
+  await h.flush();
+  assert.equal(reads, 1);
+  assert.equal(f.store.quote.id, 'active');
+  f.store.savingAutomation = true;
+  f.store.quote = null;
+  await h.flush();
+  assert.equal(reads, 1);
+  f.store.savingAutomation = false;
+  await h.flush();
+  assert.equal(reads, 2);
+  assert.deepEqual(f.posts, []);
+  h.render(null, f.root);
+  assert.equal(listeners.size, 0);
+});
+
 test('闪耀页只在一个阶段边界自动读取一次，同一旧快照不会循环或写入', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
@@ -2139,6 +2278,30 @@ test('品种收集按当前授权展示进度、费用和停止原因，旧策�
   f.store.state.shine.collection = null;
   await h.flush();
   assert.match(text(), /已暂停补齐并保留材料/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('闪耀培育目标在窄屏使用短选项，选项外显示是否继续消耗预算', async () => {
+  const f = fixture({ enabled: true, shineResearch: true, shineCollectSet: false, shineAnimal: '' });
+  await h.flush();
+  const goal = () => h.findAll(f.root, node => node.props['aria-label'] === '闪耀培育目标')[0];
+  const description = () => h.findAll(f.root, node => node.props.id && node.props.id === goal().props['aria-describedby']);
+  const options = h.findAll(goal(), node => node.tag === 'option');
+  assert.equal(options.length, 6);
+  const continuous = options.find(node => node.props.value === '');
+  assert.equal(h.textOf(continuous).trim(), '持续培育');
+  assert.equal(description().length, 1);
+  assert.match(h.textOf(description()[0]), /幼崽.*在养/);
+  assert.match(h.textOf(description()[0]), /集齐后.*预算.*继续/);
+  goal().props.onChange({ target: { value: 'collect' } });
+  await h.flush();
+  assert.equal(description().length, 1);
+  assert.match(h.textOf(description()[0]), /只培育缺少的品种/);
+  assert.doesNotMatch(h.textOf(description()[0]), /集齐后.*继续/);
+  goal().props.onChange({ target: { value: '60004' } });
+  await h.flush();
+  assert.equal(goal().props['aria-describedby'], undefined);
+  assert.equal(description().length, 0);
   assert.equal(f.posts.length, 0);
 });
 
@@ -2265,4 +2428,809 @@ test('展示倒计时跨点只读一次、先等报价完成，不推算到账�
   assert.equal(reads, 2);
   assert.doesNotMatch(text(), /展示产出/);
   assert.equal(f.posts.length, 0);
+});
+
+async function checkPartialShineDisplay(t, coordinated) {
+  const f = fixture();
+  await h.flush();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.after(() => { h.render(null, f.root); });
+  const start = Date.UTC(2026, 11, 18, 1);
+  const snapshot = () => ({ ...state(), animals: [], level: 26, serverTime: start + elapsed, shine: {
+    unlocked: true, remaining: { pine: 0, pineTotal: 3, coupons: 0, resetAt: start + 35000000 },
+    nextChange: coordinated ? { at: start + 35000000, remainingMs: 35000000 - elapsed } : undefined,
+    animals: ['鸭', '鹅', '兔子', '火鸡'].map((name, i) => ({ name, itemId: String(67002 + i), missing: [] })),
+    gifts: '0', display: { used: 1, limit: 3, readOnly: true, effects: [], entries: [
+      { name: '闪耀鸭', uid: '', slot: 1, known: true, score: 85, effect: '金券收益' },
+      { name: '闪耀鹅', uid: '123', slot: 0, known: true, score: 81, effect: '牧场经验' },
+    ], available: [{ uid: '123', name: '闪耀鹅', known: true, slot: 0 }] },
+  } });
+  let reads = 0;
+  f.read(async () => { reads++; return { data: { ok: true, data: snapshot() } }; });
+  f.store.state = snapshot();
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /现有闪耀动物.*闪耀鸭.*已放置.*闪耀鹅.*已入库/);
+  assert.match(text(), /本轮培育次数已用完/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  assert.doesNotMatch(text(), /放置闪耀鹅|请刷新后核对|本轮无可用次数|在培育所获得幼崽/);
+  f.store.preparing = true;
+  elapsed += 65000;
+  t.mock.timers.tick(65000);
+  await h.flush();
+  assert.equal(reads, 0);
+  f.store.preparing = false;
+  elapsed += 2000;
+  t.mock.timers.tick(2000);
+  await h.flush();
+  assert.equal(reads, 1);
+  elapsed += 130000;
+  t.mock.timers.tick(130000);
+  await h.flush();
+  assert.equal(reads, 1);
+  assert.equal(f.posts.length, 0);
+}
+test('松果及点券为零时展示成体，缺项只读且同一次浏览仅自动补读一次', t => checkPartialShineDisplay(t, false));
+test('已有跨日计时也会先补读一次缺项的装扮清单', t => checkPartialShineDisplay(t, true));
+
+test('牧场任务入口按解锁和完成状态定位棚或牧草机，切换页面不提交升级', async () => {
+  const f = fixture();
+  await h.flush();
+  const facility = { id: '42', name: '牧草机', active: true, moduleType: 8, level: 3, maxLevel: 10, capacity: 10 };
+  const task = { desc: '牧草机升至4级', id: '300057', upgradeFacilityModuleType: 8, upgradeFacilityLevel: 4,
+    progress: '3', total: '4', unlocked: true, claimed: false, canClaim: false, rewards: [] };
+  const target = { desc: '等级提升至90级', id: '300159', ranchLevelTarget: 90,
+    progress: '89', total: '90', unlocked: true, claimed: false, canClaim: false, rewards: [] };
+  const shed = { ...facility, id: '48', moduleType: 7, level: 9, name: '棚' };
+  const upgrade = { ...task, id: '300152', desc: '棚升至10级', upgradeFacilityModuleType: 7, upgradeFacilityLevel: 10,
+    progress: '9', total: '10', unlocked: false };
+  let stock = { ...state(), facilities: [facility, shed], tasks: [task, target, upgrade] };
+  f.read(async () => ({ data: { ok: true, data: stock } }));
+  h.click(button(f.root, '牧场任务')); await h.flush();
+  assert.equal(button(f.root, '前往棚升级'), undefined);
+  assert(h.findAll(f.root, node => node.tag === 'progress').some(node => Number(node.props.max) === 90 && Number(node.props.value) === 89));
+  h.click(button(f.root, '前往牧草机升级')); await h.flush();
+  assert.equal(f.store.view, 'animals');
+  stock = { ...stock, tasks: [{ ...task, canClaim: true }, { ...upgrade, unlocked: true }] };
+  h.click(button(f.root, '牧场任务')); await h.flush();
+  assert.equal(button(f.root, '前往牧草机升级'), undefined);
+  h.click(button(f.root, '前往棚升级')); await h.flush();
+  assert.equal(f.store.view, 'animals');
+  assert.equal(f.posts.length, 0);
+});
+
+test('闪耀兔子从生产期转入成熟期，保留已完成产次和供草状态', async t => {
+  const f = fixture();
+  t.after(() => { h.render(null, f.root); });
+  await h.flush();
+  const rabbit = {
+    id: 3, ranchId: '11', slot: 1, name: '闪耀兔子', animalId: '60004',
+    shineCubId: '67004', shineFromScene: true, stage: 3, producing: true,
+    produceCount: 1, maxProduceCount: 2, canProduce: false, canHarvest: false,
+  };
+  const animals = [rabbit];
+  f.store.state = {
+    ...state(), level: 26, animals,
+    facilities: [{ active: true, id: '11', moduleType: 6, ranch: { husbandryType: 1, capacity: 1, count: 1, animals, openSlots: 0 } }],
+    shine: {
+      unlocked: true, animals: [], remaining: { pine: 3, coupons: 3, pineTotal: 3 },
+      display: { used: 0, limit: 3, readOnly: true, effects: [], entries: [], available: [] },
+    },
+  };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  const update = async values => {
+    Object.assign(f.store.state.animals[0], values);
+    await h.flush();
+  };
+  assert.match(text(), /闪耀兔子1号窝位生产期.*生产1\/2/);
+  await update({ stage: 4, producing: false, grassBlocked: true, produceCount: 2 });
+  assert.match(text(), /闪耀兔子1号窝位成熟期·牧草受限.*生产2\/2/);
+  assert.equal(button(f.root, '开始生产 × 1'), undefined);
+  await update({ stage: 5, canHarvest: true, grassBlocked: false });
+  assert.match(text(), /闪耀兔子1号窝位可收获.*生产2\/2/);
+  for (const invalid of [{ produceCount: null }, { produceCount: -1 }, { produceCount: 3 }, { produceCount: 2, maxProduceCount: 0 }]) {
+    await update(invalid);
+    assert.doesNotMatch(text(), /生产(?:null|-?\d+)\//);
+  }
+  await update({ stage: 2, canHarvest: false, maxProduceCount: 2 });
+  assert.doesNotMatch(text(), /生产2\/2/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('在养和入库分开，次数耗尽、窝舍满与部分装扮均不隐藏窝舍的闪耀兔子', async t => {
+  const f = fixture();
+  t.after(() => { h.render(null, f.root); });
+  await h.flush();
+  const animals = [
+    { id: 3, ranchId: '11', animalId: '60004', slot: 1, name: '闪耀兔子', stage: 1, mutation: { mutation_type: 0 },
+      shineCubId: '67004', shineFromScene: true, infantReadyAtMs: '1797708122590' },
+    { id: 4, ranchId: '11', slot: 2, name: '兔子', canProduce: true },
+  ];
+  const entries = ['闪耀兔子', '闪耀火鸡', '闪耀火鸡'].map((name, i) => ({
+    name, slot: 0, uid: String(91 + i), known: true, score: 300 + i,
+  }));
+  f.store.state = { ...state(), level: 26, animals, serverTime: 1797704534000, facilities: [
+    { active: true, id: '11', moduleType: 6, ranch: { husbandryType: 1, capacity: 2, count: 2, animals, openSlots: 0 } },
+  ], shine: { unlocked: true, animals: [], remaining: { pine: 0, coupons: 0, pineTotal: 3, resetAt: 1797739200000 },
+    display: { used: 0, limit: 3, readOnly: true, effects: [], entries, available: [] } } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /待放养0在养闪耀1窝舍空位0.*闪耀兔子1号窝位幼崽期/);
+  assert.match(text(), /已入库≥3已放置—装扮不计入在养数量/);
+  assert.equal(button(f.root, '开始生产 × 1'), undefined);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  Object.assign(f.store.state.animals[0], {
+    stage: 3, producing: true, grassBlocked: true, canProduce: false, produceCount: 1, maxProduceCount: 2,
+  });
+  f.store.state.grass = '0';
+  f.store.state.facilities.push({ id: '12', name: '牧草机', active: true, moduleType: 8, feed: { count: 46, remainingSec: '13215' } });
+  await h.flush();
+  assert.match(text(), /生产期·牧草受限.*生产1\/2/);
+  assert.match(text(), /牧草机余量46份.*背包0份/);
+  assert.ok(button(f.root, '查看供草设置'));
+  assert.doesNotMatch(text(), /动物已停止|牧草机已空|补种中/);
+  f.store.state.facilities[1].feed.count = 0;
+  await h.flush();
+  assert.match(text(), /牧草机余量0份/);
+  f.store.state.facilities[1].feed = null;
+  await h.flush();
+  assert.doesNotMatch(text(), /牧草机余量0份/);
+  f.store.state.animals[0].grassBlocked = false;
+  await h.flush();
+  assert.equal(button(f.root, '查看供草设置'), undefined);
+  f.store.state.animals[0].shineConflict = true;
+  await h.flush();
+  assert.match(text(), /在养闪耀—.*窝舍记录不完整/);
+  assert.doesNotMatch(text(), /1号窝位|在养闪耀0/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('展示位缓存只余两秒，按剩余时间读一次；满产不假设礼包到账', async t => {
+  const f = fixture();
+  await h.flush();
+  t.after(() => { h.render(null, f.root); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let elapsed = 0, reads = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const start = Date.UTC(2026, 11, 18, 9);
+  const display = full => ({ ...state(), animals: [], serverTime: start + (full ? 41000 : 0), shine: {
+    unlocked: true, animals: [], gifts: '0',
+    nextChange: full ? undefined : { at: start + 38000, remainingMs: 2000 },
+    display: { available: [], effects: [], used: 1, limit: 3, entries: [
+      { name: '闪耀鸭', uid: '', slot: 1, known: true, score: 560,
+        production: { count: full ? 2 : 1, nextAt: full ? null : start + 38000, intervalMs: 14400000 } },
+    ] },
+  } });
+  f.read(async () => { reads++; return { data: { ok: true, data: display(true) } }; });
+  f.store.state = display(false);
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /展示产出×100:00:02/);
+  elapsed = 3999;
+  t.mock.timers.tick(3999);
+  await h.flush();
+  assert.equal(reads, 0);
+  elapsed++;
+  t.mock.timers.tick(1);
+  await h.flush();
+  assert.equal(reads, 1);
+  assert.match(text(), /展示产出×2产出已满/);
+  assert.match(text(), /背包内的闪耀礼包×0/);
+  elapsed += 15000000;
+  t.mock.timers.tick(15000000);
+  await h.flush();
+  assert.equal(reads, 1);
+  assert.equal(f.posts.length, 0);
+});
+
+test('每日上限切回跟随游戏，保留原好友和今天的占用量', async () => {
+  const f = fixture({ friendMosquito: true, mosquitoTarget: '73', mosquitoDailyLimit: 2 });
+  await h.flush();
+  const form = h.findAll(f.root, node => node.tag === 'form')[0];
+  const input = text => h.findAll(form, node => node.tag === 'label' && h.textOf(node).trim() === text)
+    .flatMap(el => h.findAll(el, node => node.tag === 'input'))[0];
+  assert.ok(input('每日上限（次）'));
+  input('按游戏剩余次数').props['onUpdate:modelValue'](true);
+  await h.flush();
+  assert.equal(input('每日上限（次）'), undefined);
+  assert.match(h.textOf(form), /自动跟随游戏总额度/);
+  form.props.onSubmit({ preventDefault() {} });
+  await h.flush();
+  const saved = f.posts.find(row => row.url.endsWith('/automation'));
+  assert.equal(saved.body.mosquitoDailyLimit, 0);
+  assert.equal(saved.body.mosquitoTarget, '73');
+  assert.equal(saved.body.friendMosquito, true);
+});
+
+test('跨日补读真实次数，展示已满也不推算背包礼包或重复请求', async t => {
+  const f = fixture();
+  await h.flush();
+  t.after(() => { h.render(null, f.root); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const start = Date.UTC(2026, 11, 24, 15, 59, 30);
+  const snapshot = reset => ({ ...state(), serverTime: start + (reset ? 32000 : 0), animals: [],
+    shine: { unlocked: true, animals: [], gifts: '0',
+      remaining: { pine: reset ? 2 : 0, pineTotal: 3, coupons: reset ? 1 : 0, resetAt: start + 30000 + (reset ? 86400000 : 0) },
+      nextChange: { at: start + 30000 + (reset ? 86400000 : 0), remainingMs: reset ? 86398000 : 1000 },
+      display: { available: [], effects: [], used: 1, limit: 3, entries: [
+        { name: '闪耀鸭', uid: '', slot: 1, known: true, score: 560, production: { count: 2, nextAt: null, intervalMs: 14400000 } },
+      ] },
+    } });
+  let reads = 0;
+  f.read(async (_url, config) => {
+    assert.equal(config.params.view, 'shine');
+    reads++;
+    return { data: { ok: true, data: snapshot(true) } };
+  });
+  f.store.state = snapshot(false);
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /本轮培育次数已用完/);
+  assert.match(text(), /培育次数.*到点自动刷新/);
+  t.mock.timers.tick(2999); await h.flush();
+  assert.equal(reads, 0);
+  f.store.quote = { id: 'existing', label: '确认中', costItems: [], expectedRewards: [] };
+  t.mock.timers.tick(1000); await h.flush();
+  assert.equal(reads, 0);
+  f.store.quote = null;
+  await h.flush();
+  assert.equal(reads, 1);
+  assert.match(text(), /松果次数2\/3额外点券次数1/);
+  assert.doesNotMatch(text(), /本轮培育次数已用完/);
+  assert.match(text(), /展示产出×2产出已满/);
+  assert.match(text(), /背包内的闪耀礼包×0/);
+  t.mock.timers.tick(90000); await h.flush();
+  assert.equal(reads, 1);
+  assert.equal(f.posts.length, 0);
+});
+
+test('装扮补读等到跨日后才解除确认时，合并为一次读取', async t => {
+  const f = fixture();
+  await h.flush();
+  t.after(() => { h.render(null, f.root); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let elapsed = 0, reads = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const view = { ...state(), animals: [], serverTime: 10000, shine: {
+    unlocked: true, animals: [], remaining: { pine: 0, pineTotal: 3, coupons: 0, resetAt: 80000 },
+    nextChange: { at: 80000, remainingMs: 70000 }, display: null,
+  } };
+  f.read(async () => { reads++; return { data: { ok: true, data: state() } }; });
+  f.store.state = view;
+  f.store.view = 'shine';
+  f.store.quote = { id: 'existing', label: '确认中', costItems: [], expectedRewards: [] };
+  await h.flush();
+  elapsed = 75000;
+  t.mock.timers.tick(elapsed); await h.flush();
+  assert.equal(reads, 0);
+  f.store.quote = null;
+  await h.flush();
+  t.mock.timers.tick(80000); await h.flush();
+  assert.equal(reads, 1);
+  assert.equal(f.posts.length, 0);
+});
+
+test('满窝无在养时首屏列出实际占位和展示，不把部分装扮当作零', async t => {
+  const f = fixture();
+  t.after(() => { h.render(null, f.root); });
+  await h.flush();
+  const animals = [
+    { id: 71, slot: 1, name: '鸭', stage: 1, ranchId: '11', animalId: '60002' },
+    { id: 72, slot: 2, name: '巨大鹅', stage: 3, ranchId: '11', animalId: '60003', mutation: { mutation_type: 1 } },
+  ];
+  f.store.state = { ...state(), animals, serverTime: Date.now(), level: 30, facilities: [
+    { active: true, moduleType: 6, id: '11', ranch: { animals, count: 2, capacity: 2, openSlots: 0, husbandryType: 1 } },
+  ], shine: { unlocked: true, animals: [], gifts: '0', coopCheck: { complete: true, recovered: 0 },
+    display: { entries: [{ known: false, slot: 1, name: '闪耀兔子', itemId: '2060004' }], readOnly: true, used: 1, effects: [], available: [] } } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /在养闪耀0窝舍空位0.*展示中≥1.*已入库—/);
+  assert.match(text(), /窝舍明细.*2\/2.*1号位鸭幼崽期.*2号位巨大鹅生产期/);
+  assert.match(text(), /闪耀兔子.*未返回成色.*已放置/);
+  assert.doesNotMatch(text(), /闪耀兔子.*0分|已入库0|领取闪耀礼包/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  f.store.state.shine.coopCheck.complete = false;
+  await h.flush();
+  assert.match(text(), /在养闪耀—窝舍空位—.*窝舍记录不完整/);
+  assert.doesNotMatch(text(), /窝舍明细.*2\/2/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('部分装扮按来源显示展示位编号，三位都能确认时报告满位，不补写空缺', async t => {
+  const f = fixture();
+  t.after(() => h.render(null, f.root));
+  await h.flush();
+  const entries = ['闪耀鸭', '闪耀鹅', '闪耀兔子'].map((name, i) => ({ name, slot: i + 1, known: false }));
+  f.store.state = { ...state(), level: 26, animals: [], shine: {
+    unlocked: true, remaining: { pine: 0, pineTotal: 3, coupons: 0 }, animals: [],
+    display: { used: 3, limit: 3, readOnly: true, effects: [], entries, available: [],
+      slotSources: { panel: [], scene: [1, 2, 3] } },
+  } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /展示中3.*已入库—.*已放置3/);
+  assert.match(text(), /装扮清单未列出.*进场记录1、2、3号位/);
+  assert.match(text(), /闪耀鸭.*1号位.*闪耀鹅.*2号位.*闪耀兔子.*3号位/);
+  assert.doesNotMatch(text(), /3号位.*0分|已入库0/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  Object.assign(f.store.state.shine.display, { used: 0, entries: [], slotSources: { panel: [2], scene: null } });
+  await h.flush();
+  assert.match(text(), /装扮清单2号位.*进场记录未返回/);
+  assert.match(text(), /没有可核实的成体/);
+  assert.doesNotMatch(text(), /收获闪耀动物后|已放置0|已入库0/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  assert.equal(f.posts.length, 0);
+});
+
+test('已放置三件只有两条明细时，逐件列出剩余加成，保留大位号，刷新后以实际明细替换', async t => {
+  const f = fixture();
+  t.after(() => h.render(null, f.root));
+  await h.flush();
+  const entries = [
+    { name: '闪耀鹅', known: true, slot: 8, colorName: '蓝晶', score: 80 },
+    { name: '闪耀火鸡', known: true, slot: 14, colorName: '紫晶', score: 32 },
+    { name: '闪耀鸭', known: true, slot: 0, colorName: '蓝晶', score: 24, uid: '52' },
+  ];
+  f.store.state = { ...state(), level: 32, animals: [], shine: {
+    unlocked: true, remaining: { pine: 1, pineTotal: 3, coupons: 0 }, animals: [], gifts: '0',
+    display: { used: 3, limit: 3, unnamed: 1, readOnly: true, entries, available: [],
+      effects: [{ name: '牧场经验', colorName: '紫晶', value: 200, count: 1 },
+        { name: '生长提速', colorName: '蓝晶', value: 560, count: 2 }],
+      slotSources: { panel: [14, 8, 8], scene: [8, 14] } },
+  } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /装扮清单8、14号位.*进场记录8、14号位/);
+  assert.match(text(), /8号位.*14号位.*蓝晶.*生长提速.*未返回品种.*闪耀鸭.*已入库/);
+  assert.match(text(), /已入库≥1已放置3/);
+  const missing = text().split('14号位').at(-1).split('闪耀鸭')[0];
+  assert.match(missing, /闪耀动物蓝晶生长提速·未返回品种已放置/);
+  assert.doesNotMatch(missing, /号位|分|展示产出|可领礼包/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  const display = f.store.state.shine.display;
+  display.entries[0].colorName = '';
+  await h.flush();
+  assert.match(text(), /未返回品种/);
+  assert.equal(text().split('14号位').at(-1).split('闪耀鸭')[0], '闪耀动物未返回品种已放置（加成记录）');
+  display.entries[0].colorName = '蓝晶';
+  display.entries.splice(2, 0, { name: '闪耀兔子', known: true, slot: 17, colorName: '蓝晶', score: 56 });
+  Object.assign(display, { unnamed: 0, slotSources: { panel: [8, 14, 17], scene: [8, 14, 17] } });
+  await h.flush();
+  assert.match(text(), /闪耀兔子.*17号位.*闪耀鸭.*已入库/);
+  assert.doesNotMatch(text(), /未返回品种/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('加成独立于背包，无位号的展示保留满产信息，无法确定位置的动物不混入库存', async t => {
+  const f = fixture();
+  t.after(() => h.render(null, f.root));
+  await h.flush();
+  const entries = ['闪耀兔子', '闪耀火鸡', '闪耀火鸡'].map((name, i) => ({
+    name, slot: 0, uid: String(i + 1), known: true, score: i + 80,
+  }));
+  f.store.state = { ...state(), level: 32, animals: [], shine: {
+    unlocked: true, remaining: { pine: 1, pineTotal: 3, coupons: 0 }, animals: [], gifts: '0',
+    display: { used: 3, limit: 3, unnamed: 3, readOnly: true, entries, available: [],
+      effects: [{ name: '牧场经验', colorName: '紫晶', value: 400, count: 2 },
+        { name: '生长提速', colorName: '蓝晶', value: 200, count: 1 }],
+      slotSources: { panel: [], scene: [] } },
+  } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /展示中3已入库≥3/);
+  assert.match(text(), /已放置3.*其中3件缺少动物明细/);
+  assert.match(text(), /紫晶牧场经验\+4%·2件.*蓝晶生长提速\+2%·1件/);
+  assert.doesNotMatch(text(), /已放置·|展示产出×|可领礼包/);
+  const display = f.store.state.shine.display;
+  display.unnamed = 2;
+  display.entries.push({ name: '闪耀鸭', slot: 0, unnumbered: true, known: true, score: 88,
+    production: { count: 2, nextAt: null, intervalMs: 14400000 } });
+  display.entries.push({ name: '闪耀鹅', slot: 0, locationUnknown: true, known: true, score: 71 });
+  await h.flush();
+  assert.match(text(), /展示中3已入库≥3/);
+  assert.match(text(), /闪耀鸭.*已放置·未返回位号.*展示产出×2.*产出已满.*闪耀鹅.*未返回位置/);
+  assert.doesNotMatch(text(), /0号位|已入库≥4|已入库≥5/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  Object.assign(display, { entries: [], effectConflict: true, effects: [], used: 0, unnamed: 0 });
+  await h.flush();
+  assert.match(text(), /加成与摆放记录不一致/);
+  assert.doesNotMatch(text(), /可领礼包|已放置0|0号位|已入库0/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('出售明细区分同名的闪耀与普通产物，确认前可核对来源、数量和报价', async () => {
+  const f = fixture(); await h.flush();
+  f.read(async () => ({ data: { ok: true, data: { ...state(), inventory: [
+    { id: '1060004', uid: '501', name: '小兔崽', count: '3', canSell: true, shineSource: '闪耀兔子', sellPrices: [{ name: '金券', count: '7' }] },
+    { id: '1060004', uid: '502', name: '小兔崽', count: '8', canSell: true, sellPrices: [{ name: '金券', count: '5' }] },
+    { id: '2060004', uid: '503', name: '兔子', count: '1', canSell: false },
+  ] } } }));
+  await f.store.refresh();
+  assert.equal((h.textOf(f.root).match(/来自闪耀兔子/g) || []).length, 1);
+  assert.match(h.textOf(f.root), /金券×7/);
+  f.prepare(async () => ({ data: { ok: true, data: { id: 'review', label: '出售牧场产物', count: 1,
+    costItems: [{ name: '小兔崽', count: '3', shineSource: '闪耀兔子' }], expectedRewards: [{ name: '金券', count: '21' }], validForMs: 60000 } } }));
+  h.click(button(f.root, '出售 3 件')); await h.flush();
+  assert.equal(f.posts.at(-1).body.input.uid, '501');
+  assert.match(h.textOf(f.root), /小兔崽（来自闪耀兔子） × 3/);
+  assert.equal(f.posts.filter(post => post.url.endsWith('/operate')).length, 0);
+});
+
+function harvestPanel(withAnimals = true, revise = () => {}) {
+  const pending = [{ slot: 2, identity: '2:duck', count: 2, nextAt: null }, { slot: 1, identity: '1:turkey', count: 1, nextAt: 1797900000000 }];
+  const f = fixture({ harvest: true }, { ...state(), animals: withAnimals ? [{ id: 7, ranchId: '11', canHarvest: true }] : [], giftSlots: pending });
+  let current;
+  f.prepare(() => {
+    const { action, input } = f.posts.at(-1).body;
+    const gift = pending.find(row => row.slot === input.slot);
+    const q = { id: gift ? `free-${gift.slot}` : 'ordinary', action, gift: gift && { ...gift }, label: gift ? '领取闪耀礼包' : '收获动物', count: 1,
+      costItems: [], expectedRewards: gift ? [{ id: '300001', name: '闪耀礼包', count: String(gift.count) }] : [], validForMs: 60000 };
+    revise(q);
+    current = q;
+    return { data: { ok: true, data: q } };
+  });
+  f.operate(() => ({ data: { ok: true, data: { id: current.id, action: current.action, outcome: 'confirmed',
+    completed: 1, rewards: current.expectedRewards, snapshot: state() } } }));
+  f.operations = () => f.posts.filter(row => row.url.endsWith('/operate')).map(row => row.body.quoteId);
+  return f;
+}
+
+test('一键收获同一确认单包含闪耀礼包，普通收获和多个展示位各操作一次，只有礼包也可领', async () => {
+  for (const ordinary of [true, false]) {
+    const f = harvestPanel(ordinary);
+    await h.flush();
+    const collect = button(f.root, '一键收获');
+    assert.equal(collect.props.disabled, false);
+    h.click(collect);
+    await h.flush();
+    assert.deepEqual(f.operations(), []);
+    assert.match(h.textOf(f.root), /1 号位闪耀礼包 × 1/);
+    h.click(button(f.root, '确认执行'));
+    await h.flush();
+    assert.deepEqual(f.operations(), [...(ordinary ? ['ordinary'] : []), 'free-2', 'free-1']);
+    assert.equal(f.store.operating, false);
+    assert.equal(f.store.quote, null);
+  }
+});
+
+test('一键收获的闪耀礼包批次有变化或出现费用时撤销子单，已经确认的货架不重发', async () => {
+  for (const change of [
+    q => { q.gift.count = 1; }, q => { q.gift.identity = '2:goose'; },
+    q => { q.expectedRewards[0].count = '1'; }, q => { q.costItems = [{ id: '1002', count: '1' }]; },
+    q => { q.gift.slot = 3; }, q => { q.action = 'sell'; },
+  ]) {
+    const f = harvestPanel(true, (q) => { if (q.gift) change(q); });
+    await h.flush();
+    h.click(button(f.root, '一键收获'));
+    await h.flush();
+    assert.equal(await f.store.execute(), false);
+    assert.deepEqual(f.operations(), ['ordinary']);
+    assert.deepEqual(f.posts.filter(x => x.url.endsWith('/cancel')).map(x => x.body.quoteId), ['free-2']);
+    assert.match(f.store.error, /停止领取/);
+    assert.equal(f.store.result.id, 'ordinary');
+    assert.equal(f.store.operating, false);
+  }
+});
+
+test('一键收获闪耀礼包中途切号、场景未恢复、回执丢失或确认过期时不再领其他位', async () => {
+  for (const alternative of ['switch', 'lost', 'expired', 'replayed', 'session']) {
+    const f = harvestPanel();
+    await h.flush();
+    h.click(button(f.root, '一键收获'));
+    await h.flush();
+    const initial = f.store.quote;
+    f.operate(() => {
+      if (alternative === 'switch') f.mount('account-b');
+      if (alternative === 'lost') throw new Error('timeout');
+      if (alternative === 'expired') initial.deadline = -1;
+      return { data: { ok: true, data: { id: 'ordinary', action: 'harvest', outcome: 'confirmed',
+        sceneRecoveryRequired: alternative === 'session', replayed: alternative === 'replayed', snapshot: state() } } };
+    });
+    assert.equal(await f.store.execute(), false, alternative);
+    await h.flush();
+    assert.deepEqual(f.operations(), ['ordinary'], alternative);
+    assert.equal(f.posts.filter(row => row.url.endsWith('/prepare')).length, 1, alternative);
+  }
+});
+
+test('从闪耀展示位手动领取只预览选中位，不碰另一位和普通动物', async () => {
+  const f = harvestPanel();
+  await h.flush();
+  f.store.state.shine = { unlocked: true, animals: [], gifts: '3', display: { available: [], used: 2, limit: 3, effects: [],
+    entries: f.store.state.giftSlots.map(gift => ({ slot: gift.slot, known: true, name: '闪耀鸭', score: 100,
+      production: { count: gift.count, nextAt: null, intervalMs: 14400000 } })) } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text, /背包内的闪耀礼包×3/);
+  assert.match(text, /展示位待领3个/);
+  h.click(button(f.root, '领取闪耀礼包 × 1'));
+  await h.flush();
+  assert.deepEqual(f.operations(), []);
+  assert.deepEqual(f.posts.at(-1).body, { action: 'claimShineGift', input: { slot: 1 } });
+  await f.store.execute();
+  assert.deepEqual(f.operations(), ['free-1']);
+});
+
+test('缺少数量的旧确认单不显示 NaN，包含闪耀礼包时区分礼包个数和展示位', async () => {
+  const f = harvestPanel();
+  await h.flush();
+  assert.match(h.textOf(f.root).replace(/\s+/g, ''), /包含2个展示位的3个闪耀礼包/);
+  f.store.quote = { id: 'existing', label: '确认中', costItems: [], expectedRewards: [] };
+  await h.flush();
+  assert.doesNotMatch(h.textOf(f.root), /NaN|undefined/);
+});
+
+function canPanelRooms() {
+  const snapshot = state();
+  snapshot.facilities = ['11', '9007199254740993', '9007199254740995'].map((id, i) => ({
+    id, name: i ? '动物棚' : '动物窝', level: 2, moduleType: i ? 7 : 6, active: i !== 2,
+    ranch: { id, husbandryType: i ? 2 : 1, count: 0, capacity: 3, animals: [], shelves: [] },
+  }));
+  return snapshot;
+}
+
+const initialCanRule = { enabled: true, canEnabled: true, canRanchId: '11', canStage: 2, canBucketId: '7003',
+  canDailyMinutes: 100, canReserveMinutes: 5, canRefill: true, canRefillDailyLimit: 2, canRefillReserve: 1 };
+
+test('多栏罐头面板添加自动选中另一处已建栏舍，可以独立选阶段且只在保存时写入', async () => {
+  const f = fixture(initialCanRule, canPanelRooms());
+  await h.flush();
+  const field = name => h.findAll(f.root, node => node.props.name === name)[0];
+  assert.ok(!field('canAdditionalRanch0'));
+  h.click(button(f.root, '添加栏舍'));
+  await h.flush();
+  assert.equal(button(f.root, '添加栏舍'), undefined);
+  assert.match(h.textOf(f.root), /已选 2 个栏舍/);
+  assert.equal(h.findAll(field('canRanchId'), node => node.tag === 'option' && node.props.disabled && node.props.value === '9007199254740993').length, 1);
+  assert.equal(h.findAll(field('canAdditionalRanch0'), node => node.tag === 'option').length, 2);
+  field('canAdditionalStage0').props['onUpdate:modelValue'](3);
+  await h.flush();
+  assert.equal(f.posts.length, 0);
+  h.findAll(f.root, node => node.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await h.flush();
+  const { body, config } = f.posts.at(-1);
+  assert.equal(config.headers['x-account-id'], 'account-a');
+  assert.deepEqual(JSON.parse(JSON.stringify(body.canAdditional)), [{ ranchId: '9007199254740993', stage: 3 }]);
+  assert.deepEqual([body.canRanchId, body.canStage, body.canDailyMinutes, body.canRefillDailyLimit], ['11', 2, 100, 2]);
+  assert.equal(f.posts.length, 1);
+});
+
+test('多栏罐头面板移除第一栏时保留下一栏和阶段，撤销草稿及切号不沿用未保存范围', async () => {
+  const canAdditional = [{ ranchId: '9007199254740993', stage: 4 }];
+  const f = fixture({ ...initialCanRule, canAdditional }, canPanelRooms());
+  await h.flush();
+  const remove = i => h.findAll(f.root, node => node.props['aria-label'] === `移除第 ${i} 个加速栏舍`)[0];
+  h.click(remove(2));
+  await h.flush();
+  assert.ok(!remove(2));
+  assert.equal(canAdditional.length, 1);
+  f.mount('account-b');
+  await h.flush();
+  assert.ok(remove(2));
+  h.click(remove(1));
+  await h.flush();
+  h.findAll(f.root, node => node.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await h.flush();
+  const saved = f.posts.at(-1);
+  assert.equal(saved.config.headers['x-account-id'], 'account-b');
+  assert.equal(saved.body.canRanchId, '9007199254740993');
+  assert.equal(saved.body.canStage, 4);
+  assert.equal(saved.body.canAdditional.length, 0);
+  assert.equal(f.posts.length, 1);
+});
+
+test('多栏罐头已保存目标暂不可用时显示原选择，不会把别的栏舍补进来', async () => {
+  const canAdditional = [{ ranchId: '44', stage: 3 }];
+  const f = fixture({ ...initialCanRule, canAdditional }, canPanelRooms());
+  await h.flush();
+  assert.match(h.textOf(f.root), /已保存的栏舍（当前不可用）/);
+  h.findAll(f.root, node => node.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await h.flush();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.posts.at(-1).body.canAdditional)), canAdditional);
+});
+
+test('自种只代表需要牧草，不冒充已播种。种子预算为零时说明只用库存，已有用量按当天余额计算', async () => {
+  const f = fixture({ enabled: true, growGrass: true, smartFeed: true, grassSeedDailyGold: 0 });
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  f.store.automation.forage = { ready: true, stored: 46, active: true };
+  await h.flush();
+  assert.match(text(), /上次储备46份.*达到补种条件/);
+  assert.match(text(), /只用库存种子/);
+  assert.doesNotMatch(text(), /补种中/);
+  const budget = h.findAll(f.root, n => n.tag === 'input' && n.props.name === 'grassSeedDailyGold')[0];
+  assert.ok(budget);
+  budget.props['onUpdate:modelValue'](80);
+  f.store.automation.usage = { 'forage:1001': 20 };
+  await h.flush();
+  assert.match(text(), /当日购种预算余60金币/);
+  f.store.automation.usage = { 'forage:1001': 100 };
+  await h.flush();
+  assert.match(text(), /今日购种预算已用完/);
+  assert.equal(f.posts.length, 0);
+});
+
+function pastureView(empty = false) {
+  const ends = Date.UTC(2026, 10, 2, 21, 4, 3);
+  const animals = [{ id: 1, ranchId: '10', name: '闪耀鹅', slot: 1, shineCubId: '67003', stage: 3,
+    grassBlocked: true, produceCount: 1, maxProduceCount: 2, producing: true }];
+  const clock = empty ? undefined : { at: ends, remainingMs: 3000 };
+  return {
+    ...state(), grass: '0', serverTime: empty ? ends + 2000 : ends - 40000, level: 26, animals, feedChange: clock,
+    facilities: [
+      { id: '10', name: '窝', active: true, moduleType: 6, ranch: { capacity: 1, count: 1, husbandryType: 1, animals, shelves: [], hazards: [] } },
+      { id: '11', name: '牧草机', active: true, moduleType: 8, capacity: 400, feed: { count: empty ? 0 : 15, status: 2, remainingSec: empty ? '0' : '40' } },
+    ],
+    shine: { unlocked: true, animals: [], nextChange: clock, display: { used: 0, limit: 3, effects: [], entries: [], available: [] } },
+  };
+}
+
+test('供草两页按缓存扣过的耗尽时间只读一次，明确自种零预算和实际余量', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const view of ['animals', 'shine']) {
+    const f = fixture({ enabled: true, smartFeed: true, growGrass: true, grassSeedDailyGold: 0 });
+    t.after(() => h.render(null, f.root));
+    await h.flush();
+    const reads = [];
+    f.read(async (_url, config) => {
+      reads.push(config.params.view);
+      return { data: { ok: true, data: pastureView(true) } };
+    });
+    f.store.state = pastureView();
+    f.store.view = view;
+    await h.flush();
+    const text = () => h.textOf(f.root).replace(/\s/g, '');
+    assert.match(text(), /预计.*05:04:03.*耗尽/);
+    assert.match(text(), /只用库存种子.*不购种.*不买成品牧草/);
+    assert.ok(button(f.root, '查看供草设置'));
+    assert.doesNotMatch(text(), /补种中|牧草机已空|购买成功/);
+    t.mock.timers.tick(2999); await h.flush();
+    assert.equal(reads.length, 0);
+    t.mock.timers.tick(3001); await h.flush();
+    assert.deepEqual(reads, [view === 'animals' ? 'overview' : view]);
+    assert.doesNotMatch(text(), /05:04:03/);
+    assert.match(text(), view === 'animals' ? /牧草机0\/400/ : /牧草机余量0份/);
+    t.mock.timers.tick(120000); await h.flush();
+    assert.deepEqual(reads, [view === 'animals' ? 'overview' : view]);
+    assert.equal(f.posts.length, 0);
+    h.render(null, f.root);
+  }
+});
+
+test('供草读数不覆盖确认框、切换中的账号或退出后的页面，取消确认后恢复单次读取', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['quote', 'change', 'switch', 'remove', 'save', 'old']) {
+    const f = fixture();
+    await h.flush();
+    let count = 0;
+    f.read(async () => {
+      count++;
+      return { data: { ok: true, data: mode === 'old' ? pastureView() : pastureView(true) } };
+    });
+    f.store.state = pastureView();
+    await h.flush();
+    if (mode === 'quote') f.store.quote = { id: 'existing', label: '确认中', costItems: [], expectedRewards: [] };
+    if (mode === 'change') f.store.view = 'shop';
+    if (mode === 'switch') f.mount('account-b');
+    if (mode === 'remove') h.render(null, f.root);
+    if (mode === 'save') f.store.savingAutomation = true;
+    await h.flush();
+    count = 0;
+    t.mock.timers.tick(10000); await h.flush();
+    assert.equal(count, mode === 'old' ? 1 : 0, mode);
+    if (mode === 'quote') {
+      assert.equal(f.store.quote.id, 'existing');
+      f.store.quote = null;
+    }
+    if (mode === 'save') f.store.savingAutomation = false;
+    await h.flush(); t.mock.timers.tick(180000); await h.flush();
+    assert.equal(count, ['quote', 'old', 'save'].includes(mode) ? 1 : 0, mode);
+    assert.equal(f.posts.length, 0, mode);
+    h.render(null, f.root);
+  }
+});
+
+test('供草提示以已保存策略为准，实际清零、预算用完和金券补草分开显示', async t => {
+  const f = fixture({ enabled: true, growGrass: true, smartFeed: true, grassSeedDailyGold: 500 });
+  t.after(() => h.render(null, f.root));
+  await h.flush(); f.store.state = pastureView(true);
+  const text = () => h.textOf(h.findAll(f.root, node => node.props['data-feed-status'] != null)[0] || f.root).replace(/\s/g, '');
+  await h.flush();
+  assert.match(text(), /牧草机已空/);
+  assert.match(text(), /每日购种上限500金币/);
+  f.store.automation.usage = { 'forage:1001': '500' }; await h.flush();
+  assert.match(text(), /今日购种预算已用完/);
+  f.store.automation.forageOrderPending = true; await h.flush();
+  assert.match(text(), /正在核对购种记录/);
+  Object.assign(f.store.automation.policy, { growGrass: false, smartFeedThreshold: 20 }); await h.flush();
+  assert.match(text(), /20份.*金券/);
+  assert.doesNotMatch(text(), /正在核对购种记录/);
+  f.store.automation.policy.enabled = false; await h.flush();
+  assert.match(text(), /牧场自动化已暂停/);
+  assert.doesNotMatch(text(), /余量不超过20份时先用背包牧草/);
+  f.store.state.facilities[1].feed.status = 0; await h.flush();
+  assert.doesNotMatch(text(), /牧草机已空/);
+  assert.equal(f.posts.length, 0);
+});
+
+test('两份清单都确认中间位，缺少品种时仍按位展示礼包，不把加成或库存当成名字', async t => {
+  const f = fixture();
+  t.after(() => h.render(null, f.root));
+  await h.flush();
+  const entries = [
+    { name: '闪耀鹅', known: true, slot: 8, colorName: '蓝晶', score: 80 },
+    { name: '闪耀火鸡', known: true, slot: 14, colorName: '紫晶', score: 32 },
+    { name: '闪耀鸭', known: true, slot: 0, colorName: '蓝晶', score: 24, uid: '52' },
+  ];
+  f.store.state = { ...state(), level: 32, animals: [], shine: {
+    unlocked: true, animals: [], gifts: '0', display: { used: 3, limit: 3, unnamed: 1, readOnly: true, entries, available: [],
+      effects: [{ name: '牧场经验', colorName: '紫晶', value: 200, count: 1 },
+        { name: '生长提速', colorName: '蓝晶', value: 560, count: 2 }],
+      slotSources: { panel: [8, 10, 14], scene: [14, 10, 8] } },
+  } };
+  f.store.view = 'shine';
+  await h.flush();
+  const text = () => h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text(), /闪耀鹅.*8号位.*闪耀动物蓝晶生长提速·未返回品种.*10号位.*闪耀火鸡.*14号位/);
+  assert.doesNotMatch(text(), /未分配位号|10号位展示产出/);
+  const display = f.store.state.shine.display;
+  display.slotSources.scene = [8, 11, 14];
+  await h.flush();
+  assert.doesNotMatch(text(), /已放置·10号位|已放置·11号位/);
+  display.unnamed = 0;
+  display.slotSources.scene = [8, 10, 14];
+  display.entries.splice(1, 0, { name: '闪耀动物', known: false, animalId: '', slot: 10,
+    production: { count: 2, intervalMs: 14400000, nextAt: null } });
+  await h.flush();
+  assert.match(text(), /闪耀动物蓝晶生长提速·未返回品种.*10号位.*展示产出×2.*产出已满.*闪耀火鸡/);
+  const middle = display.entries[1];
+  middle.reportedAdult = '巨大兔';
+  middle.image = '/game-config/seed_images_named/2065004_official.png';
+  await h.flush();
+  assert.match(text(), /闪耀巨大兔蓝晶生长提速·按成体记录显示.*10号位.*展示产出×2.*产出已满/);
+  assert.equal(h.findAll(f.root, n => n.tag === 'img' && n.props.src === middle.image).length, 1);
+  assert.doesNotMatch(text(), /未返回品种|领取闪耀礼包/);
+  Object.assign(middle, { name: '闪耀巨大兔', reportedAdult: undefined, animalId: '60004' });
+  await h.flush();
+  assert.match(text(), /闪耀巨大兔蓝晶生长提速已放置·10号位.*展示产出×2/);
+  assert.doesNotMatch(text(), /未返回成色|未返回品种|生长提速·0分|领取闪耀礼包/);
+  Object.assign(middle, { name: '闪耀兔子', reportedAdult: undefined, animalId: '60004',
+    score: 4800, tierName: '耀光', colorName: '蓝晶', effect: '生长提速' });
+  await h.flush();
+  assert.match(text(), /闪耀兔子蓝晶耀光生长提速·4800分.*10号位.*展示产出×2/);
+  assert.doesNotMatch(text(), /未返回成色|品种明细不一致|领取闪耀礼包/);
+  assert.equal(button(f.root, '放置装扮'), undefined);
+  assert.equal(f.posts.length, 0);
+});
+
+test('五色图鉴只标出本行汇总差异，缺次数不写未收集，其他行正常显示', async () => {
+  const f = fixture();
+  await h.flush();
+  const shades = ['黄金', '紫晶', '蓝晶', '白晶', '黑晶'].map((name, i) =>
+    ({ color: i + 1, name, count: i === 2 ? 3 : 0, score: i === 2 ? 4800 : 0, tier: i === 2 ? '耀光' : '' }));
+  f.store.state = { ...state(), album: { unlocked: true, level: 5, points: 158, next: 160, entries: [
+    { id: '2060004', name: '兔子', collected: 1, partial: true, reportedCollected: 4, shades },
+    { id: '2060002', name: '鸭', collected: 1, shades },
+  ] } };
+  f.store.view = 'album';
+  await h.flush();
+  const text = h.textOf(f.root).replace(/\s+/g, '');
+  assert.match(text, /5级积分158.*下一级160/);
+  assert.match(text, /兔子明细1色.*蓝晶×3.*汇总4色.*4800分/);
+  assert.doesNotMatch(text.split('兔子')[1].split('鸭')[0], /未收集/);
+  assert.match(text, /鸭1\/5色.*未收集.*蓝晶×3/);
+  assert.deepEqual(f.posts, []);
 });

@@ -497,16 +497,20 @@ async function harvestOwnAtMaturity() {
     ownPriorityRetry();
     throw error;
   } finally { isCheckingFarm = false; }
+  if (ownQuietState.salePending && !ownQuietState.pending.length && !ownQuietState.refreshNeeded
+    && !ownQuietState.uncertainHarvest.length) outcome.saleReady = true;
   return outcome;
 }
 
 /** Deferred optional work runs only after quiet, outside the own-only request scope. */
-async function flushOwnPriorityDeferred() {
+async function flushOwnPriorityDeferred({ saleOnly = false } = {}) {
   if (ownQuietPriority.isActive() || getPauseRemainMs(process.env.FARM_ACCOUNT_ID || '') > 0) return;
-  if (ownQuietState.salePending) {
+  if (ownQuietState.salePending && !ownQuietState.pending.length && !ownQuietState.refreshNeeded
+    && !ownQuietState.uncertainHarvest.length) {
     ownQuietState.salePending = false;
     networkEvents.emit('farmHarvested', { deferred: true });
   }
+  if (saleOnly) return;
   if (ownQuietState.fertilizerPending.length && isAutomationOn('farm') && isAutomationOn('plant')) {
     const ids = ownQuietState.fertilizerPending;
     ownQuietState.fertilizerPending = [];
@@ -945,6 +949,7 @@ function stopFarmCheckLoop() {
 
 function refreshFarmCheckLoop(delayMs = 0) {
   if (!farmLoopRunning) return;
+  startFertilizerBuyCheckTimer();
   shouldRefresh2x2Plan = true;
   scheduleNextFarmCheck(delayMs);
 }

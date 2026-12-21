@@ -404,10 +404,11 @@ test('批次开始前缓存已陈旧，使用DTO绝对成熟截止而非重锚�
 function sharedErrorFixture() {
   window.location ||= { href: pathToFileURL(path.join(privateDir, 'offline-document.html')).href, pathname: '/', search: '' };
   const axios = require(path.join(WEB, 'node_modules/axios/dist/node/axios.cjs'));
+  const session = vue.ref('panel-device');
   const selected = vue.ref('A'); const toasts = []; const failures = [];
   const resolver = spec => {
     if (spec === 'axios') return { __esModule: true, default: axios };
-    if (spec === '@vueuse/core') return { useStorage: key => key === 'current_account_id' ? selected : vue.ref('') };
+    if (spec === '@vueuse/core') return { useStorage: key => key === 'current_account_id' ? selected : session };
     if (spec === '@/stores/toast') return { useToastStore: () => ({ error: value => toasts.push(value), warning: value => toasts.push(value) }) };
     if (spec === '@/utils/daily-feedback') return { currentFeedbackTrace: () => '', recordClientFailure: (...args) => failures.push(args) };
     if (spec === '@/utils/request-diagnostics') return { requestOperation: () => 'farm_query' };
@@ -418,7 +419,7 @@ function sharedErrorFixture() {
     : spec === '@/api' ? { __esModule: true, default: api } : undefined, sourceFiles[0]);
   const store = module.useManualFertilizeStore(pinia.createPinia()); const state = { account: 'A', alive: true };
   const lands = [land(1)]; const context = { accountId: () => state.account, alive: () => state.alive, ready: () => true, lands: () => lands, refresh: async () => {} };
-  return { axios, api, store, state, selected, toasts, failures, run: () => store.run(store.prepare('A', lands), context) };
+  return { axios, api, store, state, selected, session, toasts, failures, run: () => store.run(store.prepare('A', lands), context) };
 }
 
 test('shared interceptor queued cancellation is silent and sends zero requests', async () => {
@@ -455,9 +456,17 @@ test('consumer errors retain timeout diagnostics and auth recovery; ordinary cal
     { status: 500, statusText: 'failure', data: {}, headers: {}, config }); };
   await assert.rejects(f.api.get('/api/lands'));
   assert.equal(f.toasts.length, 1); assert.equal(f.failures.length, 2);
-  f.api.defaults.adapter = async config => { throw new f.axios.AxiosError('expired', 'ERR_BAD_RESPONSE', config, {},
-    { status: 401, statusText: 'Unauthorized', data: {}, headers: {}, config }); };
+  const reject = data => async config => { throw new f.axios.AxiosError('expired', 'ERR_BAD_RESPONSE', config, {},
+    { status: 401, statusText: 'Unauthorized', data, headers: {}, config }); };
+  for (const body of [{}, { ok: false, error: 'QQ 扫码会话已失效' }]) {
+    f.api.defaults.adapter = reject(body);
+    await assert.rejects(f.api.get('/api/lands', { errorFeedback: 'consumer' }));
+    assert.equal(f.session.value, 'panel-device');
+    assert.equal(f.toasts.length, 1);
+  }
+  f.api.defaults.adapter = reject({ ok: false, code: 'ADMIN_SESSION_INVALID', error: 'Unauthorized' });
   await assert.rejects(f.api.get('/api/lands', { errorFeedback: 'consumer' }));
+  assert.equal(f.session.value, '');
   assert.match(f.toasts.at(-1), /登录已过期/);
   assert.match(window.location.href, /login/);
   assert.equal(f.failures.length, 2);
@@ -589,18 +598,18 @@ test('农场倒计时按主地合并，同秒成熟只读一次缓存，后台�
     const start = Date.now();
     let elapsed = 0;
     Date.now = () => start + elapsed;
-    const growing = { plantName: '黑布林', matureAtSec: 1005, localMaturityMs: start + 5000, matureInSec: 5 };
+    const growing = { plantName: '黑布林', matureAtSec: Date.UTC(2026, 11, 21, 16, 5, 0) / 1000, localMaturityMs: start + 5000, matureInSec: 5 };
     p.farm.lands = [land(1, { ...growing, plantName: '哈哈南瓜', occupiedLandIds: [1, 2, 7, 8], plantSize: 2 })];
     await flush();
-    assert.match(textOf(p.root).replace(/\s/g, ''), /下一批成熟哈哈南瓜1株占4格/);
+    assert.match(textOf(p.root).replace(/\s/g, ''), /下一批成熟00:05哈哈南瓜1株占4格/);
     p.farm.lands = [land(1, growing), land(2, growing),
       land(3, { ...growing, occupiedByMaster: true }), land(4, { ...growing, status: 'dead' })];
     await flush();
     const text = () => textOf(p.root).replace(/\s/g, '');
-    assert.match(text(), /下一批成熟黑布林·2块00:00:05/);
+    assert.match(text(), /下一批成熟00:05黑布林·2块00:00:05/);
     elapsed = 3000;
     h.tick(); await flush();
-    assert.match(text(), /00:00:02/);
+    assert.match(text(), /下一批成熟00:05.*00:00:02/);
     document.hidden = true;
     elapsed = 8000;
     h.tick(); await flush();
