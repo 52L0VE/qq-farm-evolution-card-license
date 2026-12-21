@@ -349,6 +349,7 @@ function startAdminServer(dataProvider) {
   const {
     cleanupInvalidAdminSessions,
     createAdminSession,
+    invalidateAdminSessions,
     getSession: getAdminSession,
     hasToken: hasAdminToken,
     invalidateAdminSessionAndDisconnect,

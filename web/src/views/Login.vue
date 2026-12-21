@@ -1075,5 +1075,8 @@ async function fetchGameVersion() {
   .card-actions {
     grid-template-columns: 1fr;
   }
+  .farm-cover {
+    padding-bottom: 1.25rem;
+  }
 }
 </style>
