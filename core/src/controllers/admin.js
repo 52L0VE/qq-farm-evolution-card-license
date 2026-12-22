@@ -353,7 +353,6 @@ function startAdminServer(dataProvider) {
     getSession: getAdminSession,
     hasToken: hasAdminToken,
     invalidateAdminSessionAndDisconnect,
-    invalidateAdminSessions,
     requireAdminToken,
     updateAdminSessions,
   } = adminSessionManager;
