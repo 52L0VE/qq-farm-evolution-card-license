@@ -652,5 +652,5 @@ if (globalThis.process?.env?.FARM_SESSION_BUSINESS === '1') {
       taskClaimLastAt = value.taskClaimLastAt;
       pendingTaskClaim = value.pendingTaskClaim;
       taskSystemInitialized = value.taskSystemInitialized;
-  }, { idle: () => !checking && !books.checking, bind: bindTaskSessionState, });
+  }, { optionalKeys: ['books'], idle: () => !checking && !books.checking, bind: bindTaskSessionState, });
 }
