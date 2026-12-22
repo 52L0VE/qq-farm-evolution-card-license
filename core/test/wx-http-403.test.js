@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { WxLoginService } = require('../src/services/wx-login/service');
+const { WxLoginService } = require('../src/services/wx-login/legacy-service');
 const { registerQrSession } = require('../src/services/wx-login/qr-registration');
 
 // No live login, account storage, or upstream requests in these checks.

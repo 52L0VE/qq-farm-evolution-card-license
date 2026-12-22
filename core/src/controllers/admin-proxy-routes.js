@@ -165,6 +165,16 @@ function registerAdminProxyRoutes({ app, logger }) {
     }
   }
 
+  if (typeof app.get === "function") {
+    app.get("/api/wx-login/channels", (req, res) => {
+      if (!req.currentUser) return res.status(401).json({ ok: false, error: "未登录" });
+      const channels = typeof wxLoginAdapter.listWxLoginChannels === "function"
+        ? wxLoginAdapter.listWxLoginChannels()
+        : [];
+      res.json({ ok: true, data: { channels } });
+    });
+  }
+
   app.post("/api/proxy", async (req, res) => {
     const owner = req.currentUser?.username;
     if (!owner) return res.status(401).json({ code: -1, msg: "未登录" });
@@ -197,7 +207,19 @@ function registerAdminProxyRoutes({ app, logger }) {
 
       let data;
       if (action === "getqr") {
-        data = await wxLoginAdapter.getQRCode(owner);
+        let channel;
+        if (body.channel !== undefined && body.channel !== null && body.channel !== "") {
+          if (typeof body.channel !== "string" || body.channel.length > 64) {
+            return res.status(400).json({ Success: false, Message: "不支持的微信扫码渠道" });
+          }
+          channel = scanText(body.channel).toLowerCase();
+          if (channel && typeof wxLoginAdapter.isWxLoginChannelAvailable === "function"
+            && !wxLoginAdapter.isWxLoginChannelAvailable(channel)) {
+            return res.status(400).json({ Success: false, Message: "该微信扫码渠道当前不可用，请选择其他渠道" });
+          }
+          if (channel && typeof wxLoginAdapter.isWxLoginChannelAvailable !== "function") channel = undefined;
+        }
+        data = await wxLoginAdapter.getQRCode(owner, channel);
         if (data?.Success && data.Data?.Uuid && recentlyCancelled.size)
           recentlyCancelled.delete(cancelKey(owner, data.Data.Uuid));
       } else if (action === "checkqr") {

@@ -78,6 +78,9 @@ const PROTECTED_WX_CREDENTIAL_FIELDS = [
   "wxCredentialExpiresIn",
   "wxRefreshTokenObservedAt",
   "wxCredentialLastSuccessAt",
+  "wxProvider",
+  "wxHostAppId",
+  "wxProviderData",
 ];
 
 function stripProtectedWxCredentials(source) {
@@ -387,6 +390,9 @@ function registerAdminAccountRoutes({
           wxCredentialExpiresIn: pending.wxCredentialExpiresIn,
           wxRefreshTokenObservedAt: pending.wxRefreshTokenObservedAt,
           wxCredentialLastSuccessAt: pending.wxCredentialLastSuccessAt,
+          wxProvider: pending.provider || 'appstore',
+          wxHostAppId: pending.hostAppId || '',
+          wxProviderData: pending.providerData || null,
           avatar: pending.avatar || nextAccount.avatar || "",
           wxDefaultsApplied: true,
         });
@@ -409,6 +415,9 @@ function registerAdminAccountRoutes({
             wxCredentialExpiresIn: 0,
             wxRefreshTokenObservedAt: 0,
             wxCredentialLastSuccessAt: 0,
+            wxProvider: 'appstore',
+            wxHostAppId: '',
+            wxProviderData: null,
           });
         }
       }
@@ -477,6 +486,7 @@ function registerAdminAccountRoutes({
             loginBuffer: latest.loginBuffer, refreshtoken: latest.refreshtoken, accesstoken: latest.accesstoken,
             wxCredentialExpiresAt: latest.wxCredentialExpiresAt, wxCredentialExpiresIn: latest.wxCredentialExpiresIn,
             wxRefreshTokenObservedAt: latest.wxRefreshTokenObservedAt, wxCredentialLastSuccessAt: latest.wxCredentialLastSuccessAt,
+            wxProvider: latest.provider || 'appstore', wxHostAppId: latest.hostAppId || '', wxProviderData: latest.providerData || null,
           });
         }
         if (isUpdate && currentUser && !isAdmin && !bridgeAccount?.existing && !existingWxScan

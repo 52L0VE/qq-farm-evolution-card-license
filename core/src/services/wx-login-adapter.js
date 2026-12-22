@@ -16,6 +16,8 @@ exports.shouldRefreshWxCredentialForCodeError = shouldRefreshWxCredentialForCode
 exports.keepWxCredentialAlive = keepWxCredentialAlive;
 exports.peekPendingWxInfo = peekPendingWxInfo;
 exports.withAccountCredentialLock = withAccountCredentialLock;
+exports.listWxLoginChannels = listWxLoginChannels;
+exports.isWxLoginChannelAvailable = isWxLoginChannelAvailable;
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const logger_1 = require("./logger");
 const service_1 = require("./wx-login/service");
@@ -201,7 +203,26 @@ function buildPendingWxInfo(matched) {
         wxCredentialLastSuccessAt: Number(entry.credentialLastSuccessAt) || 0,
         avatar: entry.avatar || '',
         nickname: entry.nickname || '',
+        provider: String(entry.provider || entry.channel || 'appstore'),
+        hostAppId: String(entry.hostAppId || ''),
+        providerData: entry.providerData || null,
     };
+}
+function providerFields(source, previous = {}) {
+    const result = {};
+    const provider = String(source?.provider || source?.wxProvider || source?.channel || '').trim();
+    if (provider && provider !== String(previous.wxProvider || ''))
+        result.wxProvider = provider;
+    const hostAppId = String(source?.hostAppId || source?.wxHostAppId || '').trim();
+    if (hostAppId && hostAppId !== String(previous.wxHostAppId || ''))
+        result.wxHostAppId = hostAppId;
+    if (source?.providerData !== undefined) {
+        const next = source.providerData;
+        let same = false;
+        try { same = JSON.stringify(next) === JSON.stringify(previous.wxProviderData ?? null); } catch { same = false; }
+        if (!same) result.wxProviderData = next;
+    }
+    return result;
 }
 // 从应用宝用户信息响应中取字段（顶层优先，兜底 ext_info.list_s 嵌套）
 function pickUserInfoValue(info, keys) {
@@ -305,7 +326,7 @@ function humanizeWxCodeError(raw) {
  * 获取微信登录二维码
  * 返回: { Success, Data: { Uuid, QrBase64 } }
  */
-async function getQRCode(owner) {
+async function getQRCode(owner, channelId) {
     if (!owner)
         return { Success: false, Message: '缺少登录用户信息' };
     cleanupExpiredSessions();
@@ -313,10 +334,14 @@ async function getQRCode(owner) {
         return { Success: false, Message: '扫码会话繁忙，请稍后再试' };
     registrationsInFlight++;
     try {
-        const { session, qr } = await wxLogin.createQrSession();
+        const requestedChannel = typeof channelId === 'string' && channelId.trim() ? channelId.trim().toLowerCase() : undefined;
+        if (requestedChannel && typeof service_1.isChannelAvailable === 'function' && !service_1.isChannelAvailable(requestedChannel)) {
+            return { Success: false, Message: '该扫码渠道当前不可用，请选择其他扫码渠道' };
+        }
+        const { session, qr } = await wxLogin.createQrSession(requestedChannel);
         const uuid = node_crypto_1.default.randomBytes(16).toString('hex');
         const createdAt = Date.now();
-        const entry = { owner: String(owner || ''), session, createdAt };
+        const entry = { owner: String(owner || ''), session, createdAt, channel: session.channel || requestedChannel || 'appstore' };
         entry.expiry = setTimeout(() => retireQrSession(uuid, entry), WX_SESSION_TTL_MS);
         entry.expiry.unref?.();
         wxSessions.set(uuid, entry);
@@ -326,6 +351,7 @@ async function getQRCode(owner) {
                 Uuid: uuid,
                 CanCancel: true,
                 QrBase64: qr.toString('base64'),
+                Channel: entry.channel,
                 // 本地扫码会话起止（WX_SESSION_TTL_MS），不是微信侧二维码寿命。
                 CreatedAt: createdAt,
                 ExpiresAt: createdAt + WX_SESSION_TTL_MS,
@@ -389,6 +415,9 @@ async function checkSession(sessionId, entry) {
                             entry.credentialExpiresIn = Number(entry.session.credentialExpiresIn) || 0;
                             entry.refreshTokenObservedAt = Number(entry.session.refreshTokenObservedAt) || 0;
                             entry.credentialLastSuccessAt = Date.now();
+                            entry.provider = String(entry.session.provider || entry.session.channel || entry.channel || 'appstore');
+                            entry.hostAppId = String(entry.session.hostAppId || '');
+                            entry.providerData = entry.session.providerData || null;
                             // 拉取应用宝用户信息（真实昵称 + 头像 URL），失败不阻断登录
                             try {
                                 const info = await wxLogin.fetchUserInfo(entry.session);
@@ -466,6 +495,9 @@ async function issueFarmCode(openid, options = {}) {
         let refreshtoken = '';
         let accesstoken = '';
         let credentialMetadata = {};
+        let credentialProvider = '';
+        let credentialHostAppId = '';
+        let credentialProviderData;
         let entryAvatar = '';
         const matchedSession = options.sessionId
             ? findOwnedWxSession(options.sessionId, openid, options.owner)
@@ -484,6 +516,9 @@ async function issueFarmCode(openid, options = {}) {
             credentialMetadata = buildCredentialMetadata(sessionEntry, sessionEntry, true);
             if (sessionEntry.avatar)
                 entryAvatar = String(sessionEntry.avatar);
+            credentialProvider = String(sessionEntry.provider || sessionEntry.channel || 'appstore');
+            credentialHostAppId = String(sessionEntry.hostAppId || '');
+            credentialProviderData = sessionEntry.providerData;
         }
         // 后台链路只读取指定账号，避免相同 openid 的多用户账号互相覆盖凭证。
         const account = sessionEntry ? null : findAccountByWxid(openid, options.accountId);
@@ -499,14 +534,23 @@ async function issueFarmCode(openid, options = {}) {
                 credentialExpiresIn: account.wxCredentialExpiresIn,
                 refreshTokenObservedAt: account.wxRefreshTokenObservedAt,
             }, account, false);
+            credentialProvider = String(account.wxProvider || 'appstore');
+            credentialHostAppId = String(account.wxHostAppId || '');
+            credentialProviderData = account.wxProviderData;
         }
         if (!loginBuffer) {
             return { Success: false, Message: '缺少登录凭证（loginBuffer），请重新扫码登录' };
         }
         // 3. 换 code；loginBuffer 失效（ManualAuth rejected）时用 refreshtoken 自动续期重试
         let code = '';
+        const issueCredential = () => wxLogin.issueCode({
+            loginBuffer,
+            provider: credentialProvider || 'appstore',
+            hostAppId: credentialHostAppId,
+            providerData: credentialProviderData,
+        }, TARGET_APP_ID, { accountId: account?.id });
         try {
-            code = await wxLogin.issueCode({ loginBuffer }, TARGET_APP_ID);
+            code = await issueCredential();
         }
         catch (issueError) {
             if (!supersededByGuard()) return { Success: false, superseded: true, Message: '请求已取消或被更新的扫码取代' };
@@ -514,7 +558,13 @@ async function issueFarmCode(openid, options = {}) {
             if (refreshtoken && shouldRefreshWxCredentialForCodeError(msg)) {
                 try {
                     // refresh 请求使用显式的 openid/access/refresh Cookie，不依赖进程内 OAuth 会话。
-                    const refreshed = await wxLogin.refreshLoginBuffer({ openid: String(openid), refreshtoken, accesstoken, cookies: new Map() }, {
+                    const refreshed = await wxLogin.refreshLoginBuffer({
+                        openid: String(openid), refreshtoken, accesstoken, loginBuffer,
+                        provider: credentialProvider || 'appstore',
+                        hostAppId: credentialHostAppId,
+                        providerData: credentialProviderData,
+                        cookies: new Map(),
+                    }, {
                         shouldContinue: supersededByGuard,
                         onCredentialsRefreshed: async (checkpoint) => {
                             const credentialCurrent = sessionCurrent() && (typeof options.credentialGuard === 'function'
@@ -523,6 +573,7 @@ async function issueFarmCode(openid, options = {}) {
                             if (account) persistCredentialFields(account.id, {
                                 refreshtoken: checkpoint.refreshtoken, accesstoken: checkpoint.accesstoken,
                                 ...buildCredentialMetadata(checkpoint, account, false),
+                                ...providerFields(checkpoint, account),
                             });
                             if (sessionEntry) Object.assign(sessionEntry, checkpoint);
                         },
@@ -530,6 +581,9 @@ async function issueFarmCode(openid, options = {}) {
                     loginBuffer = refreshed.loginBuffer;
                     refreshtoken = refreshed.refreshtoken;
                     accesstoken = refreshed.accesstoken || accesstoken;
+                    if (refreshed.provider) credentialProvider = String(refreshed.provider);
+                    if (refreshed.hostAppId) credentialHostAppId = String(refreshed.hostAppId);
+                    if (refreshed.providerData !== undefined) credentialProviderData = refreshed.providerData;
                     credentialMetadata = buildCredentialMetadata(refreshed, account || sessionEntry || {}, true);
                     const credentialCurrent = sessionCurrent() && (typeof options.credentialGuard === 'function'
                         ? options.credentialGuard() : supersededByGuard());
@@ -540,6 +594,11 @@ async function issueFarmCode(openid, options = {}) {
                     // checkpoint before the independent Code exchange can fail.
                     if (account) persistCredentialFields(account.id, {
                         loginBuffer, refreshtoken, accesstoken, ...credentialMetadata,
+                        ...providerFields({
+                            provider: credentialProvider,
+                            hostAppId: credentialHostAppId,
+                            providerData: credentialProviderData,
+                        }, account),
                     });
                     // 编辑重扫随后会保存账号；同步会话中的滚动凭证，避免保存步骤回滚为刷新前的 token。
                     if (sessionEntry) {
@@ -554,7 +613,7 @@ async function issueFarmCode(openid, options = {}) {
                     }
                     if (!supersededByGuard()) return { Success: false, superseded: true, Message: '请求已取消或被更新的扫码取代' };
                     try {
-                        code = await wxLogin.issueCode({ loginBuffer }, TARGET_APP_ID);
+                        code = await issueCredential();
                     } catch (error) {
                         const codeError = asRotatedCredentialError(error);
                         codeError.wxStage = 'issue_code';
@@ -611,6 +670,11 @@ async function issueFarmCode(openid, options = {}) {
             if (accesstoken && accesstoken !== account.accesstoken)
                 updates.accesstoken = accesstoken;
             Object.assign(updates, credentialMetadata);
+            Object.assign(updates, providerFields({
+                provider: credentialProvider,
+                hostAppId: credentialHostAppId,
+                providerData: credentialProviderData,
+            }, account));
             // 头像也总是更新（重新扫码后头像可能变化，否则前端 cache-bust 的 ?v= 不变，面板一直显示旧头像）
             if (entryAvatar && entryAvatar !== account.avatar)
                 updates.avatar = entryAvatar;
@@ -721,6 +785,10 @@ async function keepWxCredentialAlive(acc, { shouldStart } = {}) {
                 openid: String(latestAccount.wxid),
                 refreshtoken: String(latestAccount.refreshtoken),
                 accesstoken: String(latestAccount.accesstoken || ''),
+                loginBuffer: String(latestAccount.loginBuffer || ''),
+                provider: String(latestAccount.wxProvider || 'appstore'),
+                hostAppId: String(latestAccount.wxHostAppId || ''),
+                providerData: latestAccount.wxProviderData,
                 cookies: new Map(),
             }, {
                 shouldContinue: isActive,
@@ -730,6 +798,7 @@ async function keepWxCredentialAlive(acc, { shouldStart } = {}) {
                     persistCredentialFields(account.id, {
                         refreshtoken: checkpoint.refreshtoken, accesstoken: checkpoint.accesstoken,
                         ...buildCredentialMetadata(checkpoint, latestAccount, false),
+                        ...providerFields(checkpoint, latestAccount),
                     });
                 },
             });
@@ -741,6 +810,7 @@ async function keepWxCredentialAlive(acc, { shouldStart } = {}) {
                     refreshtoken: refreshed.refreshtoken,
                     accesstoken: refreshed.accesstoken || latestAccount.accesstoken || '',
                     ...buildCredentialMetadata(refreshed, latestAccount, true),
+                    ...providerFields(refreshed, latestAccount),
                 });
             }
             logger.info('wx credential keepalive ok', {
@@ -758,12 +828,14 @@ async function keepWxCredentialAlive(acc, { shouldStart } = {}) {
             if (!currentAccount()) return cancelled;
             const rotatedError = asRotatedCredentialError(error);
             if ((rotatedError.refreshtoken || rotatedError.accesstoken) && typeof addOrUpdateAccount === 'function') {
-                addOrUpdateAccount({
-                    id: account.id,
-                    ...(rotatedError.refreshtoken ? { refreshtoken: rotatedError.refreshtoken } : {}),
-                    ...(rotatedError.accesstoken ? { accesstoken: rotatedError.accesstoken } : {}),
-                    ...buildCredentialMetadata(rotatedError, latestAccount, false),
-                });
+                try {
+                    addOrUpdateAccount({
+                        id: account.id,
+                        ...(rotatedError.refreshtoken ? { refreshtoken: rotatedError.refreshtoken } : {}),
+                        ...(rotatedError.accesstoken ? { accesstoken: rotatedError.accesstoken } : {}),
+                        ...buildCredentialMetadata(rotatedError, latestAccount, false),
+                    });
+                } catch { /* 存储失败时保留错误结果，不向调用方泄漏本机路径 */ }
             }
             if (!isActive()) return cancelled;
             const message = humanizeWxCodeError(rotatedError.message);
@@ -775,4 +847,18 @@ async function keepWxCredentialAlive(acc, { shouldStart } = {}) {
             };
         }
     });
+}
+
+function listWxLoginChannels() {
+    try {
+        return typeof service_1.listChannels === 'function' ? service_1.listChannels() : [];
+    } catch {
+        return [];
+    }
+}
+function isWxLoginChannelAvailable(channelId) {
+    const id = String(channelId || '').trim().toLowerCase();
+    if (!id) return true;
+    if (typeof service_1.isChannelAvailable === 'function') return service_1.isChannelAvailable(id);
+    return id === 'appstore';
 }

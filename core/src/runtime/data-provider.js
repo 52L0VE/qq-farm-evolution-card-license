@@ -572,6 +572,8 @@ function createDataProvider(deps) {
                 delete acc.wxCredentialExpiresIn;
                 delete acc.wxRefreshTokenObservedAt;
                 delete acc.wxCredentialLastSuccessAt;
+                delete acc.wxProviderData;
+                delete acc.wxHostAppId;
                 if (worker && worker.status && worker.status.status && worker.status.status.name) {
                     acc.nick = worker.status.status.name;
                 }

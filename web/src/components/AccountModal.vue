@@ -6,6 +6,7 @@ import MengkaNtLoginGuide from '@/components/MengkaNtLoginGuide.vue'
 import QqLoginPanel from '@/components/QqLoginPanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 import { useToastStore } from '@/stores/toast'
 import { useWxLoginStore } from '@/stores/wx-login'
@@ -583,6 +584,28 @@ async function submitManual() {
   await addAccount(payload, modalGeneration, qqContext)
 }
 
+const wxChannelModel = computed({
+  get: () => wxLoginStore.channel || '',
+  set: (value: string | number) => { wxLoginStore.channel = String(value) },
+})
+const wxChannelOptions = computed(() => (wxLoginStore.channels || []).map(item => ({
+  label: item.available ? item.label : `${item.label}（已失效）`,
+  value: item.id,
+  disabled: !item.available,
+})))
+const wxChannelHint = computed(() => {
+  const selected = (wxLoginStore.channels || []).find(item => item.id === wxLoginStore.channel)
+  if (!selected)
+    return ''
+  return selected.can_refresh === false
+    ? `${selected.description || selected.label} · 一次性票据，掉线后需要重新扫码`
+    : selected.description || ''
+})
+function onWxChannelChange() {
+  if (props.show && activeTab.value === 'wx')
+    void loadWxQRCode()
+}
+
 const wxQrImageSrc = computed(() => {
   if (!wxLoginStore.qrCode || wxLoginStore.waitingForPhone || wxLoginStore.wxid)
     return ''
@@ -654,8 +677,17 @@ watch([() => props.show, activeTab], ([show, tab]) => {
   loading.value = false
   stopWxCheck()
   resetWxSession()
-  if (show && tab === 'wx')
-    void loadWxQRCode()
+  if (show && tab === 'wx') {
+    if (typeof wxLoginStore.loadChannels === 'function' && !(wxLoginStore.channels?.length)) {
+      void Promise.resolve(wxLoginStore.loadChannels()).catch(() => {}).finally(() => {
+        if (props.show && activeTab.value === 'wx' && !wxLoginStore.isLoading)
+          void loadWxQRCode()
+      })
+    }
+    else {
+      void loadWxQRCode()
+    }
+  }
   if (tab !== 'capture')
     void cancelCaptureSession()
 }, { immediate: true })
@@ -768,6 +800,20 @@ onUnmounted(() => {
             label="账号备注（可选）"
             placeholder="留空则使用微信昵称"
           />
+
+          <div class="space-y-1.5">
+            <BaseSelect
+              v-model="wxChannelModel"
+              label="扫码渠道"
+              placeholder="请选择扫码渠道"
+              :options="wxChannelOptions"
+              :disabled="wxLoginStore.isLoading"
+              @change="onWxChannelChange"
+            />
+            <p v-if="wxChannelHint" class="text-xs opacity-70" :style="{ color: 'var(--theme-text)' }">
+              {{ wxChannelHint }}
+            </p>
+          </div>
 
           <div class="flex flex-col items-center justify-center py-4 space-y-4">
             <div

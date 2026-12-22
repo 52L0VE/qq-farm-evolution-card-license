@@ -28,7 +28,7 @@ test('凭据刷新保留腾讯返回的有效期和滚动 token 状态', async (
     }
     return jsonResponse({
       code: 0,
-      ext_info: { list_s: { login_buffer: { value: ['buffer-new'] } } },
+      ext_info: { list_s: { login_buffer: { value: ['CgZ0aWNrZXQSBmRldmljZRoSd3hkNDQ5NzczMjhiMzZlNjQ3'] } } },
     });
   };
 
@@ -40,7 +40,7 @@ test('凭据刷新保留腾讯返回的有效期和滚动 token 状态', async (
       accesstoken: 'a1',
       cookies: new Map(),
     });
-    assert.equal(result.loginBuffer, 'buffer-new');
+    assert.equal(result.loginBuffer, 'CgZ0aWNrZXQSBmRldmljZRoSd3hkNDQ5NzczMjhiMzZlNjQ3');
     assert.equal(result.refreshtoken, 'r2');
     assert.equal(result.accesstoken, 'a2');
     assert.equal(result.credentialExpiresIn, 5400);

@@ -11,6 +11,15 @@ export interface WxLoginConfig {
   userIsolation: boolean
 }
 
+export interface WxScanChannel {
+  id: string
+  label: string
+  description: string
+  can_refresh: boolean
+  host_app_id: string
+  available: boolean
+}
+
 // An explicit native rejection takes priority over legacy compatibility fields.
 function successfulData(result: Record<string, any>) {
   if (result?.Success === true)
@@ -39,6 +48,8 @@ export const useWxLoginStore = defineStore('wx-login', () => {
   const statusMessage = ref('')
   const errorMessage = ref('')
   const farmCodeRetryable = ref(false)
+  const channels = ref<WxScanChannel[]>([])
+  const channel = ref('')
   function canRetryFarmCode() {
     return farmCodeRetryable.value && status.value === 'error' && !isLoading.value
       && !!wxid.value && !!uuid.value && !!qrCreatedAt.value && Date.now() - qrCreatedAt.value < CONFIRMED_SESSION_TTL_MS
@@ -109,6 +120,26 @@ export const useWxLoginStore = defineStore('wx-login', () => {
     }, body.action === 'getqr' ? 90_000 : 120_000)
   }
 
+  async function loadChannels() {
+    try {
+      const response = await fetch('/api/wx-login/channels', {
+        headers: { 'x-admin-token': userStore.token },
+      })
+      const result = await response.json()
+      if (response.ok && result?.ok && Array.isArray(result.data?.channels)) {
+        channels.value = result.data.channels as WxScanChannel[]
+        const stillValid = channels.value.some(item => item.id === channel.value && item.available)
+        if (!stillValid) {
+          // 优先应用宝2（新链路，无需本机设备身份），没有时才回退首个可用渠道。
+          const preferred = channels.value.find(item => item.id === 'appstore2' && item.available)
+            || channels.value.find(item => item.available)
+          channel.value = preferred?.id || ''
+        }
+      }
+    }
+    catch {}
+  }
+
   // Read only the three capabilities exposed by the current server. A failed
   // configuration read never opts a new account into automatic registration.
   async function readCapabilities(): Promise<WxLoginConfig> {
@@ -140,7 +171,10 @@ export const useWxLoginStore = defineStore('wx-login', () => {
     errorMessage.value = ''
 
     try {
-      const [capabilities, result] = await Promise.all([readCapabilities(), requestProxy({ action: 'getqr' })])
+      const [capabilities, result] = await Promise.all([
+        readCapabilities(),
+        requestProxy({ action: 'getqr', ...(channel.value ? { channel: channel.value } : {}) }),
+      ])
       if (requestGeneration !== generation)
         return false
       config.value = capabilities
@@ -305,6 +339,9 @@ export const useWxLoginStore = defineStore('wx-login', () => {
     status,
     statusMessage,
     errorMessage,
+    channels,
+    channel,
+    loadChannels,
     resetState,
     getQRCode,
     checkLogin,

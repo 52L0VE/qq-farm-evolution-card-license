@@ -31,7 +31,7 @@ function reply(body, status = 200, cookiePairs = []) {
   return new Response(JSON.stringify(body), { status, headers });
 }
 function service(fetch) {
-  return new (load('services/wx-login/service.js', {
+  return new (load('services/wx-login/legacy-service.js', {
     './native-protocol': { getNativeWxLoginCode: () => assert.fail('unexpected native request') },
   }, { fetch }).WxLoginService)();
 }
@@ -617,7 +617,7 @@ test('游戏版本切换不修改微信扫码链接或回调，注册会话与 C
   runtime.updateRuntimeConfig({ platform: 'wx', clientVersion: '1.18.1.14_20261210' });
   const guid = 'b'.repeat(32);
   const phases = [];
-  const svc = new (load('services/wx-login/service.js', {
+  const svc = new (load('services/wx-login/legacy-service.js', {
     './qr-registration': { async registerQrSession() { phases.push('register'); return { guid, active: () => true, async check() { phases.push('pong'); }, release() {} }; } },
   }, { fetch: async (url, { headers }) => {
     const { pathname, searchParams } = new URL(url);
@@ -739,7 +739,7 @@ test('a delayed phone confirmation uses the original live registration and retir
       return socket;
     }
     const { registerQrSession } = require('../src/services/wx-login/qr-registration');
-    const wx = load('services/wx-login/service.js', {
+    const wx = load('services/wx-login/legacy-service.js', {
       './qr-registration': { registerQrSession: () => registerQrSession({ connect }) },
     }, { fetch: async url => {
       const { pathname } = new URL(url);
@@ -801,7 +801,7 @@ test('微信 HTTP 403 按实际阶段计入运行反馈，拒绝后不改账号�
   };
   let failure = 'oauth_callback';
   let callbacks = 0;
-  const serviceModule = load('services/wx-login/service.js', {}, { fetch: async url => {
+  const serviceModule = load('services/wx-login/legacy-service.js', {}, { fetch: async url => {
     const pathname = new URL(url).pathname;
     const stage = pathname.endsWith('pcyyb_oauth') ? 'oauth_callback'
       : pathname.endsWith('refresh_token_auth') ? 'refresh_token' : 'login_buffer';

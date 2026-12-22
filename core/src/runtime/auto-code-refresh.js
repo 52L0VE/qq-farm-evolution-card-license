@@ -295,8 +295,17 @@ function createAutoCodeRefreshService(deps) {
       && !isCredentialBlocked(accountId);
   }
 
+  function canRefreshProvider(account) {
+    try {
+      const registry = require('../services/wx-login/channels/registry');
+      const channel = registry.getChannel(account?.wxProvider || 'appstore');
+      return channel?.canRefresh !== false;
+    } catch { return true; }
+  }
+
   function canRefreshAccount(account) {
     return account?.platform === 'wx' && account.autoLogin !== false
+      && canRefreshProvider(account)
       && (!store.isAccountAutoLogin || store.isAccountAutoLogin(account));
   }
 

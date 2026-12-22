@@ -1,416 +1,319 @@
-"use strict";
-const __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.WxLoginService = void 0;
-const node_crypto_1 = __importDefault(require("node:crypto"));
-const { registerQrSession } = require("./qr-registration");
-const { getNativeWxLoginCode } = require("./native-protocol");
-function asRecord(value) {
-    return value !== null && typeof value === "object" && !Array.isArray(value)
-        ? value
-        : {};
+'use strict';
+
+/**
+ * 微信扫码服务包装层。
+ *
+ * 底层实现来自隔壁项目 qq-farm-bot-404 的完整多渠道扫码栈（应用宝 / 应用宝2 /
+ * 腾讯手游助手 / 雷电模拟器 / QQ 浏览器 / 腾讯电脑管家）。这里只做旧版
+ * wx-login-adapter 接口字段（refreshtoken/accesstoken/credentialExpires*）
+ * 与渠道凭据快照之间的兼容转换，业务逻辑全部在 upstream-service.js 中。
+ */
+const upstream = require('./upstream-service');
+const registry = require('./channels/registry');
+const { hasDeviceIdentity } = require('./channels/device-identity');
+
+const DEFAULT_EXPIRES_IN_SECONDS = 7200;
+
+function providerOf(source, fallback = 'appstore') {
+    const value = String(
+        source?.provider
+        || source?.wxProvider
+        || source?.channel
+        || source?.wxChannel
+        || fallback
+    ).trim().toLowerCase();
+    const channel = registry.getChannel(value);
+    return value || channel.id || fallback;
 }
-const QR_CONNECT_URL = "https://open.weixin.qq.com/connect/qrconnect";
-const QR_IMAGE_BASE = "https://open.weixin.qq.com/connect/qrcode/";
-const QR_POLL_URL = "https://long.open.weixin.qq.com/connect/l/qrconnect";
-const CALLBACK_URL = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth";
-const LOGIN_BUFFER_URL = "https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth";
-const REFRESH_TOKEN_URL = "https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_refresh_token_auth";
-const USER_INFO_URL = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_get_user_info";
-const OAUTH_APP_ID = "wxd44977328b36e647";
-const USER_AGENT = "Mozilla/5.0";
-// 应用宝2新链路客户端标识：二维码页/轮询使用普通 Web UA，回调使用该客户端 UA。
-const APPSTORE2_CLIENT_UA = "YYBAppClient/5.10.8200.6949";
-const WEIXIN_REFERER = "https://open.weixin.qq.com/";
-const LOGIN_BUFFER_ACCESS_KEY = "wgrdg373hy26ww2";
-const DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS = 7200;
-function cookieHeader(cookies) {
-    return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+
+function positiveSeconds(value, fallback = DEFAULT_EXPIRES_IN_SECONDS) {
+    const parsed = Number.parseInt(String(value ?? ''), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
-function storeCookies(cookies, headers) {
-    const headerValue = headers.get("set-cookie");
-    const extendedHeaders = headers;
-    const values = typeof extendedHeaders.getSetCookie === "function"
-        ? extendedHeaders.getSetCookie()
-        : headerValue ? [headerValue] : [];
-    for (const value of values) {
-        const pair = value.split(";", 1)[0].trim();
-        const separator = pair.indexOf("=");
-        if (separator > 0)
-            cookies.set(pair.slice(0, separator), pair.slice(separator + 1).trim().replace(/^"([^"]*)"$/, "$1"));
+
+function mapCredential(credential, fallback = {}) {
+    const source = credential && typeof credential === 'object' ? credential : {};
+    const provider = providerOf(source, providerOf(fallback));
+    const expiresIn = positiveSeconds(source.expiresIn ?? fallback.expiresIn);
+    const expiresAt = Number(source.expiresAt ?? fallback.expiresAt) || Date.now() + expiresIn * 1000;
+    return {
+        openid: String(source.openid ?? fallback.openid ?? '').trim(),
+        loginBuffer: String(source.loginBuffer ?? fallback.loginBuffer ?? '').trim(),
+        refreshToken: String(source.refreshToken ?? fallback.refreshToken ?? '').trim(),
+        accessToken: String(source.accessToken ?? fallback.accessToken ?? '').trim(),
+        loginType: String(source.loginType ?? fallback.loginType ?? 'WX').trim() || 'WX',
+        expiresAt,
+        expiresIn,
+        observedAt: Number(source.observedAt ?? fallback.observedAt) || Date.now(),
+        provider,
+        hostAppId: String(source.hostAppId ?? fallback.hostAppId ?? '').trim() || undefined,
+        providerData: source.providerData ?? fallback.providerData,
+        nickname: String(source.nickname ?? fallback.nickname ?? '').trim(),
+        unionid: String(source.unionid ?? fallback.unionid ?? '').trim(),
+    };
+}
+
+function legacyCredentialFields(credential, previous = {}) {
+    const mapped = mapCredential(credential, previous);
+    const rotated = mapped.refreshToken !== String(previous.refreshToken || '')
+        || mapped.accessToken !== String(previous.accessToken || '');
+    return {
+        ...mapped,
+        refreshtoken: mapped.refreshToken,
+        accesstoken: mapped.accessToken,
+        refreshToken: mapped.refreshToken,
+        accessToken: mapped.accessToken,
+        credentialExpiresAt: mapped.expiresAt,
+        credentialExpiresIn: mapped.expiresIn,
+        refreshTokenObservedAt: mapped.observedAt,
+        refreshTokenRotated: rotated,
+        rotated,
+    };
+}
+
+function decorateChannelError(error) {
+    const wrapped = error instanceof Error ? error : new Error(String(error));
+    const message = String(wrapped.message || '');
+    let stage = wrapped.wxStage;
+    if (!stage) {
+        if (/微信授权回调|oauth_callback/i.test(message)) stage = 'oauth_callback';
+        else if (/换取登录票据|login_buffer/i.test(message)) stage = 'login_buffer';
+        else if (/刷新登录凭据|刷新授权|refresh_token|不支持自动连回|不支持刷新/i.test(message)) stage = 'refresh_token';
+        else if (/扫码会话激活|guid_register|扫码连接已断开/i.test(message)) stage = 'qr_registration';
     }
-}
-async function request(url, cookies, init = {}, timeout = 35e3) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
-    try {
-        let currentUrl = url;
-        let method = init.method || "GET";
-        let body = init.body;
-        for (let redirects = 0; redirects <= 5; redirects++) {
-            const headers = new Headers(init.headers);
-            if (!headers.has("User-Agent"))
-                headers.set("User-Agent", USER_AGENT);
-            if (cookies.size && !headers.has("Cookie"))
-                headers.set("Cookie", cookieHeader(cookies));
-            const response = await fetch(currentUrl, { ...init, method, body, headers, redirect: "manual", signal: controller.signal });
-            // A refused response must not replace credentials retained for a retry.
-            if (response.status >= 200 && response.status < 400)
-                storeCookies(cookies, response.headers);
-            const location = response.headers.get("location");
-            if (init.redirect === "manual" || response.status < 300 || response.status >= 400 || !location) {
-                return { status: response.status, body: Buffer.from(await response.arrayBuffer()), headers: response.headers };
-            }
-            const next = new URL(location, currentUrl);
-            if (next.origin !== new URL(currentUrl).origin)
-                throw new Error("微信登录请求发生跨站跳转，请重新获取二维码");
-            currentUrl = next.toString();
-            if (response.status === 303 || (response.status === 301 || response.status === 302) && method === "POST") {
-                method = "GET";
-                body = void 0;
-            }
-        }
-        throw new Error("Too many redirects while contacting WeChat");
+    if (stage) wrapped.wxStage = stage;
+    const httpStatus = Number(/(?:HTTPs+|https+)(d{3})/i.exec(message)?.[1]) || null;
+    const biz = Number(/（代码s*(-?d+)）/.exec(message)?.[1]);
+    const hasBiz = /（代码s*(-?d+)）/.test(message);
+    if (httpStatus) wrapped.httpStatus = httpStatus;
+    if (hasBiz) {
+        if (Number.isInteger(biz)) wrapped.upstreamCode = biz;
+        if (stage === 'oauth_callback') wrapped.wxCode = httpStatus || biz;
+        else wrapped.wxCode = biz;
     }
-    finally {
-        clearTimeout(timer);
+    else if (httpStatus) wrapped.wxCode = httpStatus;
+    return wrapped;
+}
+
+function mapRefreshError(error, previous, provider) {
+    const wrapped = error instanceof Error ? error : new Error(String(error));
+    const rotated = wrapped.rotatedCredential || null;
+    const base = rotated ? legacyCredentialFields(rotated, previous) : null;
+    if (base) {
+        wrapped.refreshtoken = base.refreshToken;
+        wrapped.accesstoken = base.accessToken;
+        wrapped.credentialExpiresAt = base.expiresAt;
+        wrapped.credentialExpiresIn = base.expiresIn;
+        wrapped.refreshTokenObservedAt = base.observedAt;
+        wrapped.refreshTokenRotated = base.rotated;
+        wrapped.provider = base.provider || provider;
+        wrapped.hostAppId = base.hostAppId;
+        wrapped.providerData = base.providerData;
     }
+    const message = String(wrapped.message || '');
+    const stage = base ? 'login_buffer' : 'refresh_token';
+    wrapped.wxStage = stage;
+    wrapped.tokenRefreshSucceeded = Boolean(base);
+    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(message);
+    if (httpMatch) wrapped.httpStatus = Number(httpMatch[1]);
+    const codeMatch = /（代码\s*(-?\d+)）/.exec(message);
+    const code = codeMatch ? Number(codeMatch[1]) : null;
+    wrapped.wxCode = code;
+    if (code !== null) {
+        const reason = code === 40188 ? 'invalid scope' : 'credential response rejected';
+        wrapped.message = `WeChat ${stage} failed: code=${code} ${reason}`;
+    }
+    return wrapped;
 }
-function positiveSeconds(value, fallback = DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS) {
-    const seconds = Number.parseInt(String(value || ""), 10);
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : fallback;
-}
-function pickLoginBuffer(data) {
-    const source = asRecord(data);
-    const snake = asRecord(asRecord(asRecord(source.ext_info).list_s).login_buffer).value;
-    const camel = asRecord(asRecord(asRecord(source.extInfo).listS).loginBuffer).value;
-    const value = (Array.isArray(snake) ? snake[0] : undefined)
-        || (Array.isArray(camel) ? camel[0] : undefined)
-        || "";
-    return typeof value === "string" ? value : "";
-}
-function attachRotatedCredentials(error, refreshToken, accessToken, lifetime = {}) {
-    const credentialError = (error instanceof Error ? error : new Error(String(error)));
-    credentialError.refreshtoken = refreshToken;
-    credentialError.accesstoken = accessToken;
-    credentialError.credentialExpiresAt = Number(lifetime.credentialExpiresAt) || 0;
-    credentialError.credentialExpiresIn = Number(lifetime.credentialExpiresIn) || 0;
-    credentialError.refreshTokenRotated = lifetime.refreshTokenRotated === true;
-    credentialError.tokenRefreshSucceeded = true;
-    return credentialError;
-}
-function credentialResponseError(stage, data) {
-    const rawCode = data.code;
-    const code = (typeof rawCode === "number" || (typeof rawCode === "string" && /^-?\d+$/.test(rawCode)))
-        && Number.isSafeInteger(Number(rawCode)) ? Number(rawCode) : null;
-    // Keep only a stage and numeric status. Upstream messages may echo credentials.
-    const reason = code === 40188 ? "invalid scope" : "credential response rejected";
-    const error = new Error(`WeChat ${stage} failed: code=${code ?? "unknown"} ${reason}`);
-    error.wxStage = stage;
-    error.wxCode = code;
-    return error;
-}
-function credentialHttpError(stage, status) {
-    const action = stage === "refresh_token" ? "微信凭据续期" : "微信登录凭据兑换";
-    const result = status === 403 ? "请求被拒绝" : "请求失败";
-    return Object.assign(new Error(`${action}${result}（HTTP ${status}）`), { wxStage: stage, httpStatus: status });
-}
-function assertRegistration(session) {
-    if (session.registration && (session.registration.guid !== session.guid || !session.registration.active()))
-        throw Object.assign(new Error("微信扫码连接已断开，请刷新二维码后重新扫码"), { wxStage: "qr_registration" });
-}
+
 class WxLoginService {
-    async createQrSession() {
-        // 应用宝2 新链路：每次扫码向 subscribe 注册独立 guid 并保持连接，
-        // 直到 OAuth 回调结束或会话释放；不再依赖随机设备身份 Cookie。
-        const registration = await registerQrSession();
+    constructor(resolveChannel) {
+        this._upstream = new upstream.WxLoginService(resolveChannel);
+    }
+
+    async createQrSession(channelId) {
         try {
-            const result = await this.requestQrImage(registration.guid);
-            result.session.registration = registration;
-            assertRegistration(result.session);
-            return result;
-        } catch (error) {
-            registration.release();
-            throw error;
-        }
-    }
-    async requestQrImage(guid) {
-        // 应用宝2 新链路：二维码页/轮询使用普通 Web UA，不提前发送设备身份 Cookie；
-        // 设备身份只在旧应用宝渠道的回调兜底尝试中使用。
-        const cookies = new Map();
-        const params = new URLSearchParams({
-            appid: OAUTH_APP_ID,
-            redirect_uri: `${CALLBACK_URL}?login_type=WX`,
-            response_type: "code",
-            scope: "snsapi_login,snsapi_runtime_pcsdk",
-            state: guid,
-            fast_login: "1",
-            self_redirect: "true"
-        });
-        const page = await request(`${QR_CONNECT_URL}?${params}`, cookies);
-        if (page.status < 200 || page.status >= 300)
-            throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
-        const uuid = /\/connect\/qrcode\/([^"'>\s]+)/.exec(page.body.toString("utf8"))?.[1];
-        if (!uuid)
-            throw new Error("Unable to parse the WeChat QR session");
-        const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies);
-        if (qr.status < 200 || qr.status >= 300)
-            throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
-        return { session: { cookies, uuid, guid }, qr: qr.body };
-    }
-    async poll(session) {
-        if (session.oauthCode || session.oauthCallbackComplete)
-            return "authorized";
-        assertRegistration(session);
-        const params = new URLSearchParams({ uuid: String(session.uuid || ""), _: String(Date.now()) });
-        const response = await request(`${QR_POLL_URL}?${params}`, session.cookies, undefined, 35e3);
-        if (response.status < 200 || response.status >= 300)
-            throw new Error(`WeChat QR polling failed (HTTP ${response.status})`);
-        const body = response.body.toString("utf8");
-        const errcode = /wx_errcode\s*=\s*(\d+)/.exec(body)?.[1];
-        if (errcode === "408")
-            return "waiting";
-        if (errcode === "404")
-            return "scanned";
-        if (errcode === "403")
-            return "cancelled";
-        if (errcode === "402")
-            return "expired";
-        if (errcode === "405") {
-            const code = /wx_code\s*=\s*["']([^"']+)["']/.exec(body)?.[1];
-            if (!code)
-                throw new Error("WeChat authorization response did not include a code");
-            session.oauthCode = code;
-            return "authorized";
-        }
-        throw new Error("Unrecognized WeChat QR polling response");
-    }
-    async confirm(session) {
-        if (session.loginBuffer && session.openid)
-            return { openid: session.openid, loginBuffer: session.loginBuffer };
-        if (!session.oauthCallbackComplete) {
-            if (session.oauthCallbackAttempted || !/^[a-f0-9]{32}$/.test(session.guid || "")) {
-                throw Object.assign(new Error("扫码授权会话已失效，请重新获取二维码"), { wxStage: "oauth_callback" });
-            }
-            if (!session.oauthCode)
-                throw new Error("Waiting for scan authorization");
-            // OAuth code is single-use: resume a failed buffer exchange from cookies,
-            // never replay an already consumed authorization callback.
-            assertRegistration(session);
-            session.oauthCallbackAttempted = true;
-            const guid = session.guid;
-            const code = session.oauthCode;
-            session.oauthCode = void 0;
-            const params = new URLSearchParams({ login_type: "WX", code, state: guid });
-            // 应用宝2 新链路（2026-12-20 真实扫码验收）：注册 guid 后，回调只需
-            // guid Cookie、新客户端 UA、微信 Referer 与 Ual-Access-Guid；不携带
-            // 旧的 qq.com 设备身份 Cookie，也不会触发旧链路的 403 -107。
-            const cookies = new Map([["guid", guid]]);
-            const callback = await request(`${CALLBACK_URL}?${params}`, cookies, {
-                redirect: "manual",
-                headers: {
-                    "User-Agent": APPSTORE2_CLIENT_UA,
-                    "Referer": WEIXIN_REFERER,
-                    "Ual-Access-Guid": guid,
-                },
-            }).catch(() => {
-                throw Object.assign(new Error("微信授权兑换网络异常，请重新获取二维码"), { wxStage: "oauth_callback" });
-            }).finally(() => session.registration?.release());
-            const openid = cookies.get("openid");
-            const accessToken = cookies.get("accesstoken");
-            if (callback.status < 200 || callback.status >= 400 || !openid || !accessToken) {
-                let upstreamCode;
-                try {
-                    const { code } = JSON.parse(callback.body.toString("utf8"));
-                    if (Number.isInteger(code) && Math.abs(code) <= 999999)
-                        upstreamCode = code;
-                } catch { /* Never include response text or credentials in errors. */ }
-                const biz = Number.isInteger(upstreamCode) ? `，业务码 ${upstreamCode}` : "";
-                const reason = callback.status === 403
-                    ? `微信已确认，应用宝拒绝授权兑换（HTTP 403${biz}）。原账号未改动，请检查应用宝登录状态后重新获取二维码`
-                    : callback.status >= 400
-                        ? `微信授权兑换失败（HTTP ${callback.status}），请重新获取二维码并在微信内确认`
-                        : "微信授权兑换未返回凭据，请重新获取二维码并在微信内确认";
-                throw Object.assign(new Error(reason), {
-                    wxStage: "oauth_callback", wxCode: callback.status, httpStatus: callback.status, upstreamCode,
-                });
-            }
-            session.cookies = cookies;
-            session.openid = openid;
-            session.accesstoken = accessToken;
-            session.refreshtoken = session.cookies.get("refreshtoken") || "";
-            session.loginType = session.cookies.get("logintype") || "WX";
-            session.credentialExpiresIn = positiveSeconds(session.cookies.get("expires_in"));
-            session.credentialExpiresAt = Date.now() + session.credentialExpiresIn * 1000;
-            session.oauthCallbackComplete = true;
-        }
-        const openid = session.openid;
-        const accessToken = session.accesstoken;
-        const refreshToken = session.refreshtoken || "";
-        const loginType = session.loginType || "WX";
-        const expiresIn = session.credentialExpiresIn;
-        const credentialExpiresAt = session.credentialExpiresAt;
-        const payload = JSON.stringify({ extInfo: { listS: { unionid: { value: [openid] }, user_id: { value: [openid] }, access_token: { value: [accessToken] } }, listI: { user_type: { value: [0] } } } });
-        const timestamp = String(Date.now());
-        const nonce = String(node_crypto_1.default.randomInt(1e3, 1e4));
-        const signature = node_crypto_1.default.createHash("md5").update(`${payload}${timestamp}${LOGIN_BUFFER_ACCESS_KEY}${nonce}`).digest("hex");
-        const response = await request(LOGIN_BUFFER_URL, session.cookies, {
-            method: "POST",
-            body: payload,
-            headers: { "Content-Type": "application/json", "Ual-Access-Businessid": "pc_yyb_auth", "Ual-Access-Timestamp": timestamp, "Ual-Access-Nonce": nonce, "Ual-Access-Signature": signature }
-        });
-        if (response.status < 200 || response.status >= 300)
-            throw credentialHttpError("login_buffer", response.status);
-        const data = asRecord(JSON.parse(response.body.toString("utf8")));
-        const loginBuffer = data.code === 0 ? pickLoginBuffer(data) : "";
-        if (typeof loginBuffer !== "string" || !loginBuffer) {
-            throw credentialResponseError("login_buffer", data);
-        }
-        session.cookies.clear();
-        session.openid = openid;
-        session.accesstoken = accessToken;
-        session.refreshtoken = refreshToken;
-        session.loginBuffer = loginBuffer;
-        session.loginType = loginType;
-        session.credentialExpiresIn = expiresIn;
-        session.credentialExpiresAt = credentialExpiresAt;
-        session.refreshTokenObservedAt = refreshToken ? Date.now() : 0;
-        return { openid, loginBuffer };
-    }
-    async fetchUserInfo(session) {
-        if (!session || !session.openid || !session.accesstoken)
-            throw new Error("登录会话未确认，无法获取用户信息");
-        const timestamp = String(Date.now());
-        const nonce = String(node_crypto_1.default.randomInt(1e3, 1e4));
-        // pcyyb_get_user_info 的签名 key 为空串：md5(ts + "" + nonce)
-        const signature = node_crypto_1.default.createHash("md5").update(`${timestamp}${nonce}`).digest("hex");
-        const response = await request(USER_INFO_URL, session.cookies, {
-            headers: {
-                "Ual-Access-Access-Token": session.accesstoken,
-                "Ual-Access-Login-Type": "2",
-                "Ual-Access-Openid": session.openid,
-                "Ual-Access-Businessid": "pc_yyb",
-                "Ual-Access-Guid": session.guid || "web",
-                "Ual-Access-Nonce": nonce,
-                "Ual-Access-Requestid": String(node_crypto_1.default.randomInt(1e3, 1e4)),
-                "Ual-Access-Signature": signature,
-                "Ual-Access-Timestamp": timestamp
-            }
-        }, 4000);
-        if (response.status < 200 || response.status >= 300)
-            throw new Error(`Unable to fetch WeChat user info (HTTP ${response.status})`);
-        return asRecord(JSON.parse(response.body.toString("utf8")));
-    }
-    async issueCode(session, appId) {
-        if (!session.loginBuffer)
-            throw new Error("WeChat login session has not been confirmed");
-        return getNativeWxLoginCode(session.loginBuffer, appId);
-    }
-    async refreshLoginBuffer(session, options = {}) {
-        if (!session || !session.openid || !session.refreshtoken)
-            throw new Error("缺少刷新凭证（refreshtoken），请重新扫码登录");
-        // 字段必须 camelCase（refreshTokenRequest：userInfo/openId/refreshToken/accessToken/loginType），
-        // 用 snake_case 服务器解析不到 refreshtoken → code=-109 "RefreshToken empty token"
-        const payload = JSON.stringify({ userInfo: { openId: session.openid, refreshToken: session.refreshtoken, accessToken: session.accesstoken || "", loginType: "WX" } });
-        const timestamp = String(Date.now());
-        const nonce = String(node_crypto_1.default.randomInt(1e3, 1e4));
-        const signature = node_crypto_1.default.createHash("md5").update(`${payload}${timestamp}${LOGIN_BUFFER_ACCESS_KEY}${nonce}`).digest("hex");
-        const response = await request(REFRESH_TOKEN_URL, session.cookies, {
-            method: "POST",
-            body: payload,
-            headers: {
-                "Content-Type": "application/json",
-                "Ual-Access-Businessid": "pc_yyb_auth",
-                "Ual-Access-Timestamp": timestamp,
-                "Ual-Access-Nonce": nonce,
-                "Ual-Access-Signature": signature,
-                // 显式携带当前账号凭据，避免依赖仅存在于扫码进程的 Cookie。
-                // 是否缺少授权范围必须按响应判断，不能由 Cookie 有无推断。
-                "Cookie": `openid=${session.openid}; accesstoken=${session.accesstoken || ""}; refreshtoken=${session.refreshtoken}`
-            }
-        });
-        if (response.status < 200 || response.status >= 300)
-            throw credentialHttpError("refresh_token", response.status);
-        const data = asRecord(JSON.parse(response.body.toString("utf8")));
-        if (data.code !== 0)
-            throw credentialResponseError("refresh_token", data);
-        const info = asRecord(data.user_info || data.userInfo || asRecord(data.data).user_info || asRecord(data.data).userInfo);
-        const accessToken = String(info.access_token || info.accessToken || info.accesstoken || "");
-        const refreshToken = String(info.refresh_token || info.refreshToken || info.refreshtoken || session.refreshtoken);
-        const expiresIn = positiveSeconds(info.expires_in || info.expiresIn);
-        const credentialExpiresAt = Date.now() + expiresIn * 1000;
-        const refreshTokenRotated = refreshToken !== String(session.refreshtoken || "");
-        if (!accessToken)
-            throw new Error("WeChat token refresh response missing access_token");
-        // refresh token 为滚动凭证：刷新接口成功后旧 token 已失效，后续 loginBuffer 请求即使失败，
-        // 调用方也必须持久化这里的新 token，避免下一次使用旧 token 永久陷入 40030。
-        session.accesstoken = accessToken;
-        session.refreshtoken = refreshToken;
-        // Token rotation is already effective upstream. Commit it before starting
-        // the independent buffer request, including when that request never returns.
-        if (typeof options.onCredentialsRefreshed === "function") {
-            await options.onCredentialsRefreshed({
-                refreshtoken: refreshToken, accesstoken: accessToken,
-                credentialExpiresAt, credentialExpiresIn: expiresIn, refreshTokenRotated,
-            });
-        }
-        if (typeof options.shouldContinue === "function" && !options.shouldContinue())
-            throw new Error("微信更新准备已取消");
-        // 用新凭证换新 loginBuffer（凭证放 Cookie 头，服务器可能校验）
-        const lbPayload = JSON.stringify({ extInfo: { listS: { unionid: { value: [session.openid] }, user_id: { value: [session.openid] }, access_token: { value: [accessToken] } }, listI: { user_type: { value: [0] } } } });
-        const ts2 = String(Date.now());
-        const nonce2 = String(node_crypto_1.default.randomInt(1e3, 1e4));
-        const sig2 = node_crypto_1.default.createHash("md5").update(`${lbPayload}${ts2}${LOGIN_BUFFER_ACCESS_KEY}${nonce2}`).digest("hex");
-        try {
-            const lbResp = await request(LOGIN_BUFFER_URL, session.cookies, {
-                method: "POST",
-                body: lbPayload,
-                headers: { "Content-Type": "application/json", "Ual-Access-Businessid": "pc_yyb_auth", "Ual-Access-Timestamp": ts2, "Ual-Access-Nonce": nonce2, "Ual-Access-Signature": sig2, "Cookie": `openid=${session.openid}; accesstoken=${accessToken}; refreshtoken=${refreshToken}` }
-            });
-            if (lbResp.status < 200 || lbResp.status >= 300)
-                throw credentialHttpError("login_buffer", lbResp.status);
-            const lbData = asRecord(JSON.parse(lbResp.body.toString("utf8")));
-            const loginBuffer = lbData.code === 0 ? pickLoginBuffer(lbData) : "";
-            if (typeof loginBuffer !== "string" || !loginBuffer) {
-                throw credentialResponseError("login_buffer", lbData);
-            }
-            session.loginBuffer = loginBuffer;
-            return {
-                loginBuffer,
-                refreshtoken: refreshToken,
-                accesstoken: accessToken,
-                credentialExpiresAt,
-                credentialExpiresIn: expiresIn,
-                refreshTokenRotated,
-            };
+            return await this._upstream.createQrSession(channelId);
         }
         catch (error) {
-            const credentialError = attachRotatedCredentials(error, refreshToken, accessToken, {
-                credentialExpiresAt,
-                credentialExpiresIn: expiresIn,
-                refreshTokenRotated,
-            });
-            credentialError.wxStage = "login_buffer";
-            throw credentialError;
+            throw decorateChannelError(error);
         }
     }
+
+    async poll(session) {
+        try {
+            return await this._upstream.poll(session);
+        }
+        catch (error) {
+            throw decorateChannelError(error);
+        }
+    }
+
+    async confirm(session) {
+        let result;
+        try {
+            result = await this._upstream.confirm(session);
+        }
+        catch (error) {
+            throw decorateChannelError(error);
+        }
+        const credential = mapCredential(result.credential || result, {
+            openid: result.openid,
+            loginBuffer: result.loginBuffer,
+            provider: session.channel,
+        });
+        session.provider = credential.provider;
+        session.wxProvider = credential.provider;
+        session.nickname = credential.nickname || session.nickname || '';
+        session.unionid = credential.unionid || session.unionid || '';
+        session.refreshToken = credential.refreshToken;
+        session.accessToken = credential.accessToken;
+        session.loginType = credential.loginType;
+        session.expiresAt = credential.expiresAt;
+        session.expiresIn = credential.expiresIn;
+        session.observedAt = credential.observedAt;
+        session.hostAppId = credential.hostAppId || '';
+        session.providerData = credential.providerData;
+        // Legacy adapter field names.
+        session.refreshtoken = credential.refreshToken;
+        session.accesstoken = credential.accessToken;
+        session.credentialExpiresAt = credential.expiresAt;
+        session.credentialExpiresIn = credential.expiresIn;
+        session.refreshTokenObservedAt = credential.observedAt;
+        return {
+            openid: credential.openid,
+            loginBuffer: credential.loginBuffer,
+            credential,
+        };
+    }
+
+    async fetchUserInfo(session) {
+        return {
+            nick_name: String(session?.nickname || ''),
+            head_img_url: String(session?.avatar || ''),
+        };
+    }
+
+    async issueCode(session, appId, options = {}) {
+        const provider = providerOf(session || {}, options.provider);
+        const target = {
+            ...(session && typeof session === 'object' ? session : {}),
+            provider,
+            loginBuffer: String(session?.loginBuffer || ''),
+        };
+        return this._upstream.issueCode(target, appId, options);
+    }
+
+    async refreshLoginBuffer(session, options = {}) {
+        const provider = providerOf(session || {}, options.provider);
+        const previous = {
+            openid: String(session?.openid || ''),
+            loginBuffer: String(session?.loginBuffer || ''),
+            refreshToken: String(session?.refreshToken || session?.refreshtoken || ''),
+            accessToken: String(session?.accessToken || session?.accesstoken || ''),
+            loginType: String(session?.loginType || 'WX'),
+            expiresAt: Number(session?.expiresAt || session?.credentialExpiresAt) || 0,
+            expiresIn: Number(session?.expiresIn || session?.credentialExpiresIn) || DEFAULT_EXPIRES_IN_SECONDS,
+            observedAt: Number(session?.observedAt || session?.refreshTokenObservedAt) || 0,
+            provider,
+            hostAppId: String(session?.hostAppId || ''),
+            providerData: session?.providerData,
+        };
+        const snapshot = {
+            ...previous,
+            provider,
+        };
+        try {
+            const result = await this._upstream.refreshLoginBuffer(snapshot, {
+                shouldContinue: options.shouldContinue,
+                now: options.now,
+                timeoutMs: options.timeoutMs,
+                onCredentialsRefreshed: typeof options.onCredentialsRefreshed === 'function'
+                    ? async (checkpoint) => {
+                        await options.onCredentialsRefreshed(legacyCredentialFields(checkpoint, snapshot));
+                        if (typeof options.shouldContinue === 'function' && !options.shouldContinue())
+                            throw new Error('微信凭证刷新已取消');
+                    }
+                    : undefined,
+            });
+            return legacyCredentialFields(result, snapshot);
+        }
+        catch (error) {
+            throw mapRefreshError(error, snapshot, provider);
+        }
+    }
+
+    async refreshOAuthToken(session, options = {}) {
+        const provider = providerOf(session || {}, options.provider);
+        const previous = {
+            openid: String(session?.openid || ''),
+            loginBuffer: String(session?.loginBuffer || ''),
+            refreshToken: String(session?.refreshToken || session?.refreshtoken || ''),
+            accessToken: String(session?.accessToken || session?.accesstoken || ''),
+            loginType: String(session?.loginType || 'WX'),
+            expiresAt: Number(session?.expiresAt || session?.credentialExpiresAt) || 0,
+            expiresIn: Number(session?.expiresIn || session?.credentialExpiresIn) || DEFAULT_EXPIRES_IN_SECONDS,
+            observedAt: Number(session?.observedAt || session?.refreshTokenObservedAt) || 0,
+            provider,
+            hostAppId: String(session?.hostAppId || ''),
+            providerData: session?.providerData,
+        };
+        try {
+            const result = await this._upstream.refreshOAuthToken(previous, {
+                shouldContinue: options.shouldContinue,
+                now: options.now,
+                timeoutMs: options.timeoutMs,
+                onCredentialsRefreshed: typeof options.onCredentialsRefreshed === 'function'
+                    ? async (checkpoint) => {
+                        await options.onCredentialsRefreshed(legacyCredentialFields(checkpoint, previous));
+                        if (typeof options.shouldContinue === 'function' && !options.shouldContinue())
+                            throw new Error('微信凭证刷新已取消');
+                    }
+                    : undefined,
+            });
+            return legacyCredentialFields(result, previous);
+        }
+        catch (error) {
+            throw mapRefreshError(error, previous, provider);
+        }
+    }
+
     destroy(session) {
-        session.registration?.release();
-        session.cookies.clear();
-        session.oauthCode = void 0;
-        session.guid = void 0;
-        session.oauthCallbackComplete = false;
-        session.oauthCallbackAttempted = false;
-        session.openid = void 0;
-        session.accesstoken = void 0;
-        session.refreshtoken = void 0;
-        session.loginBuffer = void 0;
-        session.loginType = void 0;
-        session.credentialExpiresAt = void 0;
-        session.credentialExpiresIn = void 0;
-        session.refreshTokenObservedAt = void 0;
+        return this._upstream.destroy(session);
     }
 }
-exports.WxLoginService = WxLoginService;
+
+function getWxCredentialSnapshot(session) {
+    const credential = mapCredential({
+        openid: session?.openid,
+        loginBuffer: session?.loginBuffer,
+        refreshToken: session?.refreshToken || session?.refreshtoken,
+        accessToken: session?.accessToken || session?.accesstoken,
+        loginType: session?.loginType,
+        expiresAt: session?.expiresAt || session?.credentialExpiresAt,
+        expiresIn: session?.expiresIn || session?.credentialExpiresIn,
+        observedAt: session?.observedAt || session?.refreshTokenObservedAt,
+        provider: session?.provider || session?.channel,
+        hostAppId: session?.hostAppId,
+        providerData: session?.providerData,
+        nickname: session?.nickname,
+        unionid: session?.unionid,
+    });
+    if (!credential.openid || !credential.loginBuffer) {
+        throw new Error('WeChat login credential is incomplete');
+    }
+    return credential;
+}
+
+module.exports = {
+    WxLoginService,
+    WxCredentialRefreshError: upstream.WxCredentialRefreshError,
+    ChannelExchangeError: upstream.ChannelExchangeError,
+    describeChannelError: upstream.describeChannelError,
+    getWxCredentialSnapshot,
+    getChannel: registry.getChannel,
+    listChannels: registry.listChannels,
+    isChannelAvailable: registry.isChannelAvailable,
+    defaultChannel: registry.defaultChannel,
+    hasDeviceIdentity,
+};

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const sourceFile = process.env.FARM_MANUALAUTH_SOURCE || path.resolve(__dirname, '../src/services/wx-login/native-protocol.js');
 const source = fs.readFileSync(sourceFile, 'utf8');
-const sandbox = { exports: {}, Buffer, require: name => {
+const sandbox = { exports: {}, module: { exports: {} }, Buffer, require: name => {
     if (name === 'node:crypto') return require(name);
     if (name === 'node:net') return { connect() { throw new Error('Network forbidden in layout test'); } };
     throw new Error('Unexpected dependency');
