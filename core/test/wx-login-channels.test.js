@@ -15,8 +15,8 @@ const adapter = require('../src/services/wx-login-adapter');
 
 test('微信扫码渠道注册表保留完整选项并标注不可用渠道', () => {
   const channels = listChannels();
-  assert.deepEqual(channels.map(item => item.id), ['appstore', 'appstore2', 'gameassist', 'ldplayer', 'qbbrowser', 'pcmgr']);
-  assert.equal(defaultChannel(), 'appstore2');
+  assert.deepEqual(channels.map(item => item.id), ['pcmgr', 'appstore', 'appstore2', 'gameassist', 'ldplayer', 'qbbrowser']);
+  assert.equal(defaultChannel(), 'pcmgr');
   for (const id of ['appstore', 'appstore2', 'gameassist', 'ldplayer', 'pcmgr'])
     assert.equal(isChannelAvailable(id), true, id);
   for (const id of ['qbbrowser'])

@@ -130,6 +130,12 @@ function parseRenewResponse(raw, credential) {
   if (!newKey || interval < 1 || interval > 2147483647) return { code: -1 };
   return { newKey, interval };
 }
+function logPcmgrAttempts(attempts) {
+  if (attempts.length <= 1) return;
+  try {
+    console.warn("[wx-login-diag] pcmgr login_buffer recovered", attempts.map(item => ({ name: item.name, ok: item.ok === true, code: item.code ?? null })));
+  } catch {}
+}
 function writePcmgrDebug(payload) {
   try {
     const file = getDataFile("pcmgr-debug-auth.json");
@@ -198,15 +204,15 @@ async function fetchBuffer(credential, timeoutMs, options = {}) {
   let buffer = await run("base");
   if (buffer) return buffer;
   buffer = await run("legacy-head", {}, { legacyHead: true });
-  if (buffer) return buffer;
+  if (buffer) { logPcmgrAttempts(attempts); return buffer; }
   buffer = await run("authcode", { includeAuthCode: true, authCode: options.authCode || "" });
-  if (buffer) return buffer;
+  if (buffer) { logPcmgrAttempts(attempts); return buffer; }
   buffer = await run("authcode-legacy-head", { includeAuthCode: true, authCode: options.authCode || "" }, { legacyHead: true });
-  if (buffer) return buffer;
+  if (buffer) { logPcmgrAttempts(attempts); return buffer; }
   buffer = await run("empty-authcode", { includeAuthCode: true, authCode: "" });
-  if (buffer) return buffer;
+  if (buffer) { logPcmgrAttempts(attempts); return buffer; }
   buffer = await run("empty-tmp-token", { includeTmpToken: true, tmpToken: "" });
-  if (buffer) return buffer;
+  if (buffer) { logPcmgrAttempts(attempts); return buffer; }
   // Last resort: rotate loginkey once via 20042, then retry 20138 with the new key.
   try {
     const renewRaw = await (0, import_pcmgr_transport.callPcmgr)(COMMAND_RENEW_KEY, guid, buildRenewRequest(credential), timeoutMs);
@@ -222,21 +228,15 @@ async function fetchBuffer(credential, timeoutMs, options = {}) {
         if (renewed.interval) credential.providerData.renewInterval = renewed.interval;
       }
       buffer = await run("renewed-base");
-      if (buffer) return buffer;
+      if (buffer) { logPcmgrAttempts(attempts); return buffer; }
       buffer = await run("renewed-authcode", { includeAuthCode: true, authCode: options.authCode || "" });
-      if (buffer) return buffer;
+      if (buffer) { logPcmgrAttempts(attempts); return buffer; }
     }
   } catch (error) {
     attempts.push({ name: "renew-20042", ok: false, stage: error?.stage || null, code: error?.code ?? null, message: String(error?.message || error).slice(0, 120) });
   }
   writePcmgrDebug({
     capturedAt: new Date().toISOString(),
-    credential: {
-      accountId: credential.accountId,
-      loginKey: credential.loginKey,
-      clientGuid: credential.clientGuid,
-    },
-    authCode: options.authCode || "",
     attempts,
   });
   const firstFailure = attempts.find(item => !item.ok);

@@ -130,9 +130,8 @@ export const useWxLoginStore = defineStore('wx-login', () => {
         channels.value = result.data.channels as WxScanChannel[]
         const stillValid = channels.value.some(item => item.id === channel.value && item.available)
         if (!stillValid) {
-          // 优先应用宝2（新链路，无需本机设备身份），没有时才回退首个可用渠道。
-          const preferred = channels.value.find(item => item.id === 'appstore2' && item.available)
-            || channels.value.find(item => item.available)
+          // 默认选中列表第一个可用渠道（当前为腾讯电脑管家）。
+          const preferred = channels.value.find(item => item.available)
           channel.value = preferred?.id || ''
         }
       }
