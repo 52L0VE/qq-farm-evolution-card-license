@@ -82,9 +82,10 @@ function decorateChannelError(error) {
         else if (/扫码会话激活|guid_register|扫码连接已断开/i.test(message)) stage = 'qr_registration';
     }
     if (stage) wrapped.wxStage = stage;
-    const httpStatus = Number(/(?:HTTPs+|https+)(d{3})/i.exec(message)?.[1]) || null;
-    const biz = Number(/（代码s*(-?d+)）/.exec(message)?.[1]);
-    const hasBiz = /（代码s*(-?d+)）/.test(message);
+    const httpStatus = Number(/(?:HTTP\s+|http\s+)(\d{3})/i.exec(message)?.[1]) || null;
+    const codeMatch = /（代码\s*(-?\d+)）/.exec(message);
+    const biz = Number(codeMatch?.[1]);
+    const hasBiz = Boolean(codeMatch);
     if (httpStatus) wrapped.httpStatus = httpStatus;
     if (hasBiz) {
         if (Number.isInteger(biz)) wrapped.upstreamCode = biz;

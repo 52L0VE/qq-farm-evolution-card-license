@@ -58,7 +58,15 @@ async function exchangeCode(code, guid, timeoutMs) {
   if (response.status !== 200) {
     throw new import_types.ChannelExchangeError("pcmgr", "oauth_callback", `HTTP ${response.status}`);
   }
-  const data = (0, import_http.parseJson)(response.body);
+  let data;
+  try {
+    const rawText = response.body.toString("utf8");
+    if (rawText.length > 1e6) throw new Error("oversized");
+    const safeText = rawText.replace(/("accountId"\s*:\s*)(\d+)/g, '$1"$2"');
+    data = JSON.parse(safeText);
+  } catch {
+    throw new import_types.ChannelExchangeError("pcmgr", "oauth_callback", "invalid JSON response");
+  }
   const gateway = (0, import_http.numericCode)(data?.ret);
   const resp = data?.data?.resp || {};
   const business = (0, import_http.numericCode)(resp?.retCode);
@@ -70,9 +78,11 @@ async function exchangeCode(code, guid, timeoutMs) {
   if (!scopes.some((scope) => scope.trim() === "snsapi_runtime_pcsdk")) {
     throw new import_types.ChannelExchangeError("pcmgr", "oauth_callback", "missing snsapi_runtime_pcsdk scope");
   }
-  const accountId = Number(resp?.accountId);
+  const accountId = String(resp?.accountId ?? "").trim();
   const loginKey = String(resp?.loginkey || "");
-  if (!Number.isSafeInteger(accountId) || accountId <= 0 || !loginKey) {
+  const validAccountId = /^[1-9]\d{0,18}$/.test(accountId)
+    && BigInt(accountId) <= 9223372036854775807n;
+  if (!validAccountId || !loginKey || Buffer.byteLength(loginKey) > 1024) {
     throw new import_types.ChannelExchangeError("pcmgr", "oauth_callback", "invalid account identity");
   }
   const interval = (0, import_http.numericCode)(resp?.renewalTime) ?? 0;
@@ -90,7 +100,7 @@ async function exchangeCode(code, guid, timeoutMs) {
 function buildFetchBufferRequest(credential) {
   return Buffer.concat([
     Buffer.from([8]),
-    (0, import_pcmgr_transport.encodeVarint)(credential.accountId),
+    (0, import_pcmgr_transport.encodeVarint)(BigInt(credential.accountId)),
     Buffer.from([18]),
     (0, import_pcmgr_transport.encodeVarint)(Buffer.byteLength(credential.loginKey)),
     Buffer.from(credential.loginKey),
@@ -103,7 +113,7 @@ function buildRenewRequest(credential) {
   return Buffer.concat([
     Buffer.from([8, 2]),
     Buffer.from([16]),
-    (0, import_pcmgr_transport.encodeVarint)(credential.accountId),
+    (0, import_pcmgr_transport.encodeVarint)(BigInt(credential.accountId)),
     Buffer.from([26]),
     (0, import_pcmgr_transport.encodeVarint)(Buffer.byteLength(credential.loginKey)),
     Buffer.from(credential.loginKey),
@@ -123,7 +133,16 @@ function parseBufferResponse(raw) {
   return buffer;
 }
 function assertBuffer(loginBuffer) {
-  if ((0, import_types.loginBufferHostAppId)(loginBuffer) !== HOST_APP_ID) {
+  const raw = Buffer.from(String(loginBuffer || ""), "base64");
+  if (!raw.length || raw.toString("base64") !== loginBuffer) {
+    throw new import_types.ChannelExchangeError("pcmgr", "login_buffer", "ticket provider mismatch");
+  }
+  let ticket;
+  try { ticket = (0, import_pcmgr_transport.readTopLevel)(raw, "login_buffer"); } catch {
+    throw new import_types.ChannelExchangeError("pcmgr", "login_buffer", "ticket provider mismatch");
+  }
+  if (!(ticket.get(1)?.bytes?.length) || !(ticket.get(2)?.bytes?.length)
+    || ticket.get(3)?.bytes?.toString() !== HOST_APP_ID) {
     throw new import_types.ChannelExchangeError("pcmgr", "login_buffer", "ticket provider mismatch");
   }
 }
@@ -136,8 +155,10 @@ async function fetchBuffer(credential, timeoutMs) {
 }
 function readCredential(credential) {
   const data = credential.providerData || {};
-  const accountId = Number(data.accountId);
-  if (!Number.isSafeInteger(accountId) || accountId <= 0 || !data.loginKey) {
+  const accountId = String(data.accountId ?? "").trim();
+  const validAccountId = /^[1-9]\d{0,18}$/.test(accountId)
+    && BigInt(accountId) <= 9223372036854775807n;
+  if (!validAccountId || !data.loginKey) {
     throw new import_types.ChannelExchangeError("pcmgr", "refresh_token", "missing account credential");
   }
   return {
@@ -209,7 +230,8 @@ const pcmgrChannel = {
     if (result !== 0) {
       throw new import_types.ChannelExchangeError("pcmgr", "refresh_token", "renewal rejected", Number(BigInt.asIntN(32, BigInt(result))));
     }
-    if ((fields.get(2)?.int ?? 0) !== 2 || (fields.get(3)?.int ?? 0) !== current.accountId) {
+    const responseAccountId = fields.get(3)?.big ?? (fields.get(3)?.int !== undefined ? BigInt(fields.get(3).int) : 0n);
+    if ((fields.get(2)?.int ?? 0) !== 2 || responseAccountId !== BigInt(current.accountId)) {
       throw new import_types.ChannelExchangeError("pcmgr", "refresh_token", "renewal identity mismatch");
     }
     const newKey = fields.get(4)?.bytes?.toString() || "";

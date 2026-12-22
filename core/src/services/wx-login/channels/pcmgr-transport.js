@@ -68,7 +68,7 @@ function readTopLevel(raw, stage = "rpc") {
         if (!(byte & 128)) break;
         shift += 7n;
       }
-      out.set(field, { int: Number(value) });
+      out.set(field, { int: Number(value), big: value });
     } else if (wire === 2) {
       let length = 0n;
       let shift = 0n;
@@ -247,7 +247,7 @@ async function callPcmgr(command, guid, request, timeoutMs) {
     Buffer.from([10, 16]),
     guid,
     Buffer.from([18, 0]),
-    Buffer.from([26, 20]),
+    Buffer.from([26, 22]),
     Buffer.from("thisisjustatestaccount")
   ]);
   const body = Buffer.concat([
