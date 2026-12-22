@@ -7,7 +7,6 @@ exports.WxLoginService = void 0;
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const { registerQrSession } = require("./qr-registration");
 const { getNativeWxLoginCode } = require("./native-protocol");
-const { getDeviceIdentity, getAppstoreDeviceCookies } = require("./device-identity");
 function asRecord(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value)
         ? value
@@ -15,17 +14,15 @@ function asRecord(value) {
 }
 const QR_CONNECT_URL = "https://open.weixin.qq.com/connect/qrconnect";
 const QR_IMAGE_BASE = "https://open.weixin.qq.com/connect/qrcode/";
-const QR_POLL_URL = "https://long.open.weixin.qq.com/connect/l/qrconnect";
+const QR_POLL_URL = "https://lp.open.weixin.qq.com/connect/l/qrconnect";
 const CALLBACK_URL = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth";
 const LOGIN_BUFFER_URL = "https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth";
 const REFRESH_TOKEN_URL = "https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_refresh_token_auth";
 const USER_INFO_URL = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_get_user_info";
 const OAUTH_APP_ID = "wxd44977328b36e647";
 const USER_AGENT = "Mozilla/5.0";
-// 应用宝桌面客户端（CEF）UA：二维码页、轮询与 OAuth 回调必须使用同一串完整 UA，
-// 否则网关会在回调兑换时拒绝请求（HTTP 403 / -107）。
-const YYB_CLIENT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0 CefView/1.0 (Windows; en-us) YYBAppClient/5.10.8100.6910 Safari/537.36";
-const YYB_QR_REFERER = "https://pc.yyb.qq.com/";
+// 应用宝2新链路客户端标识：二维码页/轮询使用普通 Web UA，回调使用该客户端 UA。
+const APPSTORE2_CLIENT_UA = "YYBAppClient/5.10.8200.6949";
 const WEIXIN_REFERER = "https://open.weixin.qq.com/";
 const LOGIN_BUFFER_ACCESS_KEY = "wgrdg373hy26ww2";
 const DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS = 7200;
@@ -126,15 +123,12 @@ function assertRegistration(session) {
 }
 class WxLoginService {
     async createQrSession() {
-        // 使用本机持久化的应用宝设备身份（guid 与 qq.com 设备 Cookie 同源），
-        // 随机 guid 或不带设备 Cookie 会被 OAuth 网关拒绝。
-        const identity = getDeviceIdentity();
-        const deviceCookies = new Map(Object.entries(getAppstoreDeviceCookies()));
-        const registration = await registerQrSession({ guid: identity.guid });
+        // 应用宝2 新链路：每次扫码向 subscribe 注册独立 guid 并保持连接，
+        // 直到 OAuth 回调结束或会话释放；不再依赖随机设备身份 Cookie。
+        const registration = await registerQrSession();
         try {
             const result = await this.requestQrImage(registration.guid);
             result.session.registration = registration;
-            result.session.deviceCookies = deviceCookies;
             assertRegistration(result.session);
             return result;
         } catch (error) {
@@ -143,12 +137,9 @@ class WxLoginService {
         }
     }
     async requestQrImage(guid) {
+        // 应用宝2 新链路：二维码页/轮询使用普通 Web UA，不提前发送设备身份 Cookie；
+        // 设备身份只在旧应用宝渠道的回调兜底尝试中使用。
         const cookies = new Map();
-        const headers = {
-            "User-Agent": YYB_CLIENT_UA,
-            "Referer": YYB_QR_REFERER,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-        };
         const params = new URLSearchParams({
             appid: OAUTH_APP_ID,
             redirect_uri: `${CALLBACK_URL}?login_type=WX`,
@@ -158,13 +149,13 @@ class WxLoginService {
             fast_login: "1",
             self_redirect: "true"
         });
-        const page = await request(`${QR_CONNECT_URL}?${params}`, cookies, { headers });
+        const page = await request(`${QR_CONNECT_URL}?${params}`, cookies);
         if (page.status < 200 || page.status >= 300)
             throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
         const uuid = /\/connect\/qrcode\/([^"'>\s]+)/.exec(page.body.toString("utf8"))?.[1];
         if (!uuid)
             throw new Error("Unable to parse the WeChat QR session");
-        const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies, { headers });
+        const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies);
         if (qr.status < 200 || qr.status >= 300)
             throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
         return { session: { cookies, uuid, guid }, qr: qr.body };
@@ -174,11 +165,7 @@ class WxLoginService {
             return "authorized";
         assertRegistration(session);
         const params = new URLSearchParams({ uuid: String(session.uuid || ""), _: String(Date.now()) });
-        if (session.lastPollCode === "404")
-            params.set("last", "404");
-        const response = await request(`${QR_POLL_URL}?${params}`, session.cookies, {
-            headers: { "User-Agent": YYB_CLIENT_UA, "Referer": WEIXIN_REFERER, "Accept": "*/*" },
-        }, 35e3);
+        const response = await request(`${QR_POLL_URL}?${params}`, session.cookies, undefined, 35e3);
         if (response.status < 200 || response.status >= 300)
             throw new Error(`WeChat QR polling failed (HTTP ${response.status})`);
         const body = response.body.toString("utf8");
@@ -222,26 +209,15 @@ class WxLoginService {
                 assertRegistration(session);
             }
             const params = new URLSearchParams({ login_type: "WX", code, state: guid });
-            // The callback can grant credentials on a redirect. Its landing page
-            // is unrelated to the exchange and must not receive these cookies.
-            // 回调用官方客户端形态：qq.com 设备身份 Cookie + 同一串 CEF UA + 微信 Referer。
-            const cookies = new Map(session.deviceCookies || []);
-            cookies.set("guid", guid);
+            // 应用宝2 新链路（2026-12-20 真实扫码验收）：注册 guid 后，回调只需
+            // guid Cookie、新客户端 UA、微信 Referer 与 Ual-Access-Guid；不携带
+            // 旧的 qq.com 设备身份 Cookie，也不会触发旧链路的 403 -107。
+            const cookies = new Map([["guid", guid]]);
             const callback = await request(`${CALLBACK_URL}?${params}`, cookies, {
                 redirect: "manual",
                 headers: {
-                    "sec-ch-ua": '"Not(A:Brand";v="8", "Chromium";v="144"',
-                    "sec-ch-ua-mobile": "?0",
-                    "sec-ch-ua-platform": '"Windows"',
-                    "upgrade-insecure-requests": "1",
-                    "User-Agent": YYB_CLIENT_UA,
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+                    "User-Agent": APPSTORE2_CLIENT_UA,
                     "Referer": WEIXIN_REFERER,
-                    "Accept-Language": "en-US,en;q=0.9",
-                    "Sec-Fetch-Site": "same-site",
-                    "Sec-Fetch-Mode": "navigate",
-                    "Sec-Fetch-Dest": "iframe",
-                    "Priority": "u=0, i",
                     "Ual-Access-Guid": guid,
                 },
             }).catch(() => {
