@@ -84,7 +84,7 @@ function harness({ modal = true, enabled = true, editData, show = true } = {}) {
       if (name === '@/utils/gateway-url') return { parseManualLoginInput: value => ({ code: value }) };
       if (name === '@/components/QqLoginPanel.vue') return { __esModule: true, default: load(files[0]) };
       if (name === '@/components/ui/BaseButton.vue') return button;
-      if (name === '@/components/ui/BaseInput.vue' || name === '@/components/ui/BaseTextarea.vue') return input;
+      if (name === '@/components/ui/BaseInput.vue' || name === '@/components/ui/BaseSelect.vue' || name === '@/components/ui/BaseTextarea.vue') return input;
       if (name === '@/components/MengkaNtLoginGuide.vue') return empty;
       throw new Error(`unexpected import ${name}`);
     }, mod, mod.exports, (fn, ms) => { const id = Symbol(); timers.set(id, { fn, at: clock + ms, ms }); return id; },
