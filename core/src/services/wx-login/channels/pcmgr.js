@@ -31,8 +31,8 @@ __export(pcmgr_exports, {
 });
 module.exports = __toCommonJS(pcmgr_exports);
 var import_node_crypto = __toESM(require("node:crypto"));
-var import_node_fs = __importDefault(require("node:fs"));
-var import_node_path = __importDefault(require("node:path"));
+const nodeFs = require("node:fs");
+const nodePath = require("node:path");
 const { getDataFile } = require("../../../config/runtime-paths");
 var import_http = require("./http");
 var import_pcmgr_transport = require("./pcmgr-transport");
@@ -133,8 +133,8 @@ function parseRenewResponse(raw, credential) {
 function writePcmgrDebug(payload) {
   try {
     const file = getDataFile("pcmgr-debug-auth.json");
-    import_node_fs.default.mkdirSync(import_node_path.default.dirname(file), { recursive: true });
-    import_node_fs.default.writeFileSync(file, JSON.stringify(payload, null, 2) + "\n", { mode: 384 });
+    nodeFs.mkdirSync(nodePath.dirname(file), { recursive: true });
+    nodeFs.writeFileSync(file, JSON.stringify(payload, null, 2) + "\n", { mode: 384 });
   } catch {}
 }
 function buildRenewRequest(credential) {
