@@ -11,8 +11,8 @@ function registerQrSession({ connect = url => new WebSocket(url, {
   perMessageDeflate: false,
   handshakeTimeout: 10000,
   maxPayload: 8192,
-}), timeoutMs = 12000 } = {}) {
-  const guid = randomBytes(16).toString('hex');
+}), timeoutMs = 12000, guid: requestedGuid = '' } = {}) {
+  const guid = /^[a-f0-9]{32}$/.test(String(requestedGuid)) ? String(requestedGuid) : randomBytes(16).toString('hex');
   return new Promise((resolve, reject) => {
     let socket;
     let sent = false;

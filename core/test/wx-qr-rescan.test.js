@@ -657,9 +657,11 @@ test('游戏版本切换不修改微信扫码链接或回调，注册会话与 C
     }
     if (pathname === '/connect/l/qrconnect') return new Response('window.wx_errcode=405;window.wx_code="fixture";');
     if (pathname.endsWith('/pcyyb_oauth')) {
-      assert.equal(headers.get('Cookie'), `guid=${guid}`);
+      const callbackCookie = headers.get('Cookie');
+      assert.match(callbackCookie, new RegExp(`(?:^|; )guid=${guid}(?:;|$)`));
+      assert.match(callbackCookie, /qimei36=/);
       assert.equal(headers.get('Ual-Access-Guid'), guid);
-      assert.match(headers.get('User-Agent'), /^YYBAppClient\//);
+      assert.match(headers.get('User-Agent'), /YYBAppClient\/5\.10\.8100\.6910/);
       assert.equal(new URL(headers.get('Referer')).hostname, 'open.weixin.qq.com');
       assert.equal(searchParams.get('state'), guid);
       assert.equal(searchParams.get('code'), 'fixture');
