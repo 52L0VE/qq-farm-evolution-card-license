@@ -45,9 +45,7 @@ function isChannelId(value) {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(CHANNELS, value);
 }
 function getChannel(channelId) {
-  const configured = String(process.env.WX_SCAN_CHANNEL || "").trim().toLowerCase();
   if (isChannelId(channelId)) return CHANNELS[channelId];
-  if (isChannelId(configured)) return CHANNELS[configured];
   return CHANNELS[DEFAULT_CHANNEL];
 }
 function listChannels() {
