@@ -80,6 +80,7 @@ function logCredentialFailure(message, error) {
     if (detail.stage === 'oauth_callback') {
         detail.status = detail.httpStatus;
         detail.upstreamCode = Number.isInteger(error.upstreamCode) ? error.upstreamCode : null;
+        detail.upstreamState = Number.isInteger(error.upstreamCode) ? error.upstreamCode : null;
     }
     logger.warn(message, detail);
 }

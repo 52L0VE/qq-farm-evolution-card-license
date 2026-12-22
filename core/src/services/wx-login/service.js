@@ -227,8 +227,9 @@ class WxLoginService {
                     if (Number.isInteger(code) && Math.abs(code) <= 999999)
                         upstreamCode = code;
                 } catch { /* Never include response text or credentials in errors. */ }
+                const biz = Number.isInteger(upstreamCode) ? `，业务码 ${upstreamCode}` : "";
                 const reason = callback.status === 403
-                    ? "微信已确认，应用宝拒绝授权兑换（HTTP 403）。原账号未改动，请检查应用宝登录状态后重新获取二维码"
+                    ? `微信已确认，应用宝拒绝授权兑换（HTTP 403${biz}）。原账号未改动，请检查应用宝登录状态后重新获取二维码`
                     : callback.status >= 400
                         ? `微信授权兑换失败（HTTP ${callback.status}），请重新获取二维码并在微信内确认`
                         : "微信授权兑换未返回凭据，请重新获取二维码并在微信内确认";
