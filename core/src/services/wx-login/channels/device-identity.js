@@ -135,6 +135,8 @@ function getGameassistDeviceCookies() {
   return {
     "yybClient-id": identity.gameassistClientId,
     guid: identity.guid,
+    syzs_guid: identity.guid,
+    pcyyb_guid: identity.guid,
     qimei36: identity.qimei36,
     nutty_uuid: identity.nuttyUuid,
     pgv_pvid: identity.pgvPvid,
