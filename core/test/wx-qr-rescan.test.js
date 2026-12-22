@@ -652,7 +652,7 @@ test('游戏版本切换不修改微信扫码链接或回调，注册会话与 C
       return reply('image');
     }
     if (pathname === '/connect/l/qrconnect') {
-      assert.equal(address.hostname, 'lp.open.weixin.qq.com');
+      assert.equal(address.hostname, 'long.open.weixin.qq.com');
       assert.equal(searchParams.get('uuid'), 'fixture-image');
     }
     if (pathname === '/connect/l/qrconnect') return new Response('window.wx_errcode=405;window.wx_code="fixture";');
@@ -677,7 +677,7 @@ test('游戏版本切换不修改微信扫码链接或回调，注册会话与 C
   assert.equal(await svc.poll(session), 'authorized');
   assert.equal(session.oauthCode, undefined);
   assert.deepEqual(phases, ['register', '/connect/qrconnect', '/connect/qrcode/fixture-image',
-    '/connect/l/qrconnect', 'pong', '/pc_yyb/pcyyb_oauth', '/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth']);
+    '/connect/l/qrconnect', '/pc_yyb/pcyyb_oauth', '/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth']);
   svc.destroy(session);
   assert.equal(session.guid, undefined);
 });

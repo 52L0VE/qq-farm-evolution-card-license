@@ -14,7 +14,7 @@ function asRecord(value) {
 }
 const QR_CONNECT_URL = "https://open.weixin.qq.com/connect/qrconnect";
 const QR_IMAGE_BASE = "https://open.weixin.qq.com/connect/qrcode/";
-const QR_POLL_URL = "https://lp.open.weixin.qq.com/connect/l/qrconnect";
+const QR_POLL_URL = "https://long.open.weixin.qq.com/connect/l/qrconnect";
 const CALLBACK_URL = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth";
 const LOGIN_BUFFER_URL = "https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth";
 const REFRESH_TOKEN_URL = "https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_refresh_token_auth";
@@ -203,11 +203,6 @@ class WxLoginService {
             const guid = session.guid;
             const code = session.oauthCode;
             session.oauthCode = void 0;
-            if (session.registration) {
-                await session.registration.check();
-                // Cancellation or expiry may have won the race with the pong.
-                assertRegistration(session);
-            }
             const params = new URLSearchParams({ login_type: "WX", code, state: guid });
             // 应用宝2 新链路（2026-12-20 真实扫码验收）：注册 guid 后，回调只需
             // guid Cookie、新客户端 UA、微信 Referer 与 Ual-Access-Guid；不携带

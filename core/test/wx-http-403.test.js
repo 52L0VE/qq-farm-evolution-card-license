@@ -37,23 +37,18 @@ function denied(code = -107) {
   return new Response(JSON.stringify({ code, msg: 'private-response' }), { status: 403, headers });
 }
 
-test('微信 HTTP 403 回调只发一次，手机确认后先等原连接的新应答', async t => {
+test('微信 HTTP 403 回调只发一次，扫码确认后不重复注册 guid', async t => {
   const svc = new WxLoginService();
   const { session, socket, frames } = await registered('manual');
   t.after(() => svc.destroy(session));
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => { calls++; return denied(); });
-  socket.emit('pong'); // An unsolicited frame before confirmation cannot grant the next check.
-  const pending = svc.confirm(session);
-  const rejected = assert.rejects(pending, error => error.wxStage === 'oauth_callback'
+  socket.emit('pong'); // A late duplicate pong must not trigger a new callback or registration.
+  await assert.rejects(svc.confirm(session), error => error.wxStage === 'oauth_callback'
     && error.wxCode === 403 && error.upstreamCode === -107 && /HTTP 403/.test(error.message)
     && !/private-response|discard|微信内确认/.test(error.message));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls, 0);
-  assert.equal(frames.length, 2);
-  assert.deepEqual(frames[1], frames[0]);
-  socket.emit('pong');
-  await rejected;
+  assert.equal(calls, 1);
+  assert.equal(frames.length, 1);
   assert.equal(session.registration.active(), false);
   assert.equal(session.cookies.size, 0);
   assert.equal(session.openid, undefined);
@@ -62,19 +57,18 @@ test('微信 HTTP 403 回调只发一次，手机确认后先等原连接的新�
   assert.equal(calls, 1);
 });
 
-test('微信 HTTP 403 防回归，取消、断线、超时、写失败或迟到的应答都不能兑换', async t => {
+test('微信 HTTP 403 防回归，取消、断线或连接错误后不发起兑换', async t => {
   const svc = new WxLoginService();
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => { calls++; return denied(); });
-  for (const mode of ['close', 'throw', 'timeout', 'cancel', 'race']) {
-    const { session, socket, frames } = await registered(mode);
-    const rejected = assert.rejects(svc.confirm(session), { wxStage: 'qr_registration' });
-    if (mode === 'race') socket.emit('pong');
-    if (mode === 'cancel' || mode === 'race') svc.destroy(session);
-    await rejected;
-    socket.emit('pong');
+  for (const mode of ['close', 'error', 'cancel']) {
+    const { session, socket, frames } = await registered();
+    if (mode === 'close') socket.terminate();
+    else if (mode === 'error') socket.emit('error', new Error('fixture connection error'));
+    else session.registration.release();
+    await assert.rejects(svc.confirm(session), { wxStage: 'qr_registration' });
     assert.equal(session.registration.active(), false, mode);
-    assert.equal(frames.length, 2, mode);
+    assert.equal(frames.length, 1, mode);
     assert.equal(calls, 0, mode);
   }
 });
