@@ -31,6 +31,9 @@ __export(pcmgr_exports, {
 });
 module.exports = __toCommonJS(pcmgr_exports);
 var import_node_crypto = __toESM(require("node:crypto"));
+var import_node_fs = __importDefault(require("node:fs"));
+var import_node_path = __importDefault(require("node:path"));
+const { getDataFile } = require("../../../config/runtime-paths");
 var import_http = require("./http");
 var import_pcmgr_transport = require("./pcmgr-transport");
 var import_types = require("./types");
@@ -97,8 +100,12 @@ async function exchangeCode(code, guid, timeoutMs) {
     renewInterval: interval >= 0 && interval <= 365 * 86400 ? interval : 0
   };
 }
-function buildFetchBufferRequest(credential) {
-  return Buffer.concat([
+function appendStringField(parts, field, value) {
+  const body = Buffer.from(String(value || ""), "utf8");
+  parts.push(Buffer.from([field * 8 + 2]), (0, import_pcmgr_transport.encodeVarint)(body.length), body);
+}
+function buildFetchBufferRequest(credential, extra = {}) {
+  const parts = [
     Buffer.from([8]),
     (0, import_pcmgr_transport.encodeVarint)(BigInt(credential.accountId)),
     Buffer.from([18]),
@@ -107,7 +114,28 @@ function buildFetchBufferRequest(credential) {
     Buffer.from([26]),
     (0, import_pcmgr_transport.encodeVarint)(32),
     Buffer.from(credential.clientGuid)
-  ]);
+  ];
+  if (extra.includeAuthCode) appendStringField(parts, 4, extra.authCode || "");
+  if (extra.includeTmpToken) appendStringField(parts, 5, extra.tmpToken || "");
+  return Buffer.concat(parts);
+}
+function parseRenewResponse(raw, credential) {
+  const fields = (0, import_pcmgr_transport.readTopLevel)(raw, "refresh_token");
+  const result = fields.get(1)?.int ?? 0;
+  if (result !== 0) return { code: Number(BigInt.asIntN(32, BigInt(result))) };
+  const responseAccountId = fields.get(3)?.big ?? (fields.get(3)?.int !== undefined ? BigInt(fields.get(3).int) : 0n);
+  if ((fields.get(2)?.int ?? 0) !== 2 || responseAccountId !== BigInt(credential.accountId)) return { code: -1 };
+  const newKey = fields.get(4)?.bytes?.toString() || "";
+  const interval = fields.get(5)?.int || 0;
+  if (!newKey || interval < 1 || interval > 2147483647) return { code: -1 };
+  return { newKey, interval };
+}
+function writePcmgrDebug(payload) {
+  try {
+    const file = getDataFile("pcmgr-debug-auth.json");
+    import_node_fs.default.mkdirSync(import_node_path.default.dirname(file), { recursive: true });
+    import_node_fs.default.writeFileSync(file, JSON.stringify(payload, null, 2) + "\n", { mode: 384 });
+  } catch {}
 }
 function buildRenewRequest(credential) {
   return Buffer.concat([
@@ -146,12 +174,74 @@ function assertBuffer(loginBuffer) {
     throw new import_types.ChannelExchangeError("pcmgr", "login_buffer", "ticket provider mismatch");
   }
 }
-async function fetchBuffer(credential, timeoutMs) {
-  const buffer = parseBufferResponse(
-    await (0, import_pcmgr_transport.callPcmgr)(COMMAND_FETCH_BUFFER, Buffer.from(credential.clientGuid, "hex"), buildFetchBufferRequest(credential), timeoutMs)
-  );
-  assertBuffer(buffer);
-  return buffer;
+async function fetchBuffer(credential, timeoutMs, options = {}) {
+  const guid = Buffer.from(credential.clientGuid, "hex");
+  const attempts = [];
+  const run = async (name, extra = {}, transportOptions = {}) => {
+    try {
+      const raw = await (0, import_pcmgr_transport.callPcmgr)(
+        COMMAND_FETCH_BUFFER,
+        guid,
+        buildFetchBufferRequest(credential, extra),
+        timeoutMs,
+        transportOptions
+      );
+      const buffer = parseBufferResponse(raw);
+      assertBuffer(buffer);
+      attempts.push({ name, ok: true });
+      return buffer;
+    } catch (error) {
+      attempts.push({ name, ok: false, stage: error?.stage || null, code: error?.code ?? null, message: String(error?.message || error).slice(0, 120) });
+      return null;
+    }
+  };
+  let buffer = await run("base");
+  if (buffer) return buffer;
+  buffer = await run("legacy-head", {}, { legacyHead: true });
+  if (buffer) return buffer;
+  buffer = await run("authcode", { includeAuthCode: true, authCode: options.authCode || "" });
+  if (buffer) return buffer;
+  buffer = await run("authcode-legacy-head", { includeAuthCode: true, authCode: options.authCode || "" }, { legacyHead: true });
+  if (buffer) return buffer;
+  buffer = await run("empty-authcode", { includeAuthCode: true, authCode: "" });
+  if (buffer) return buffer;
+  buffer = await run("empty-tmp-token", { includeTmpToken: true, tmpToken: "" });
+  if (buffer) return buffer;
+  // Last resort: rotate loginkey once via 20042, then retry 20138 with the new key.
+  try {
+    const renewRaw = await (0, import_pcmgr_transport.callPcmgr)(COMMAND_RENEW_KEY, guid, buildRenewRequest(credential), timeoutMs);
+    const renewed = parseRenewResponse(renewRaw, credential);
+    attempts.push({ name: "renew-20042", ok: Boolean(renewed.newKey), code: renewed.code ?? null, interval: renewed.interval ?? null });
+    if (renewed.newKey) {
+      credential.loginKey = renewed.newKey;
+      credential.renewedAt = Math.floor(Date.now() / 1e3);
+      if (renewed.interval) credential.renewInterval = renewed.interval;
+      if (credential.providerData) {
+        credential.providerData.loginKey = renewed.newKey;
+        credential.providerData.renewedAt = credential.renewedAt;
+        if (renewed.interval) credential.providerData.renewInterval = renewed.interval;
+      }
+      buffer = await run("renewed-base");
+      if (buffer) return buffer;
+      buffer = await run("renewed-authcode", { includeAuthCode: true, authCode: options.authCode || "" });
+      if (buffer) return buffer;
+    }
+  } catch (error) {
+    attempts.push({ name: "renew-20042", ok: false, stage: error?.stage || null, code: error?.code ?? null, message: String(error?.message || error).slice(0, 120) });
+  }
+  writePcmgrDebug({
+    capturedAt: new Date().toISOString(),
+    credential: {
+      accountId: credential.accountId,
+      loginKey: credential.loginKey,
+      clientGuid: credential.clientGuid,
+    },
+    authCode: options.authCode || "",
+    attempts,
+  });
+  const firstFailure = attempts.find(item => !item.ok);
+  const code = Number.isInteger(firstFailure?.code) ? firstFailure.code : 0;
+  throw new import_types.ChannelExchangeError("pcmgr", "login_buffer", "credential response rejected", code);
 }
 function readCredential(credential) {
   const data = credential.providerData || {};
@@ -194,7 +284,7 @@ const pcmgrChannel = {
     const timeout = ctx.timeoutMs ?? 35e3;
     const guid = hexGuid();
     const credential = await exchangeCode(code, guid, timeout);
-    const loginBuffer = await fetchBuffer(credential, timeout);
+    const loginBuffer = await fetchBuffer(credential, timeout, { authCode: code });
     return {
       provider: "pcmgr",
       // 管家以 accountId 区分账号；二维码回调不一定回传 bindAccount，用渠道前缀保证唯一。

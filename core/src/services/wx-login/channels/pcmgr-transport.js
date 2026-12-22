@@ -201,7 +201,7 @@ function decryptPacket(raw, key, iv, command, seq) {
   }
   return plain.subarray(64);
 }
-async function callPcmgr(command, guid, request, timeoutMs) {
+async function callPcmgr(command, guid, request, timeoutMs, options = {}) {
   if (!ALLOWED_COMMANDS.includes(command) || guid.length !== 16 || request.length > 1e6) {
     throw new import_types.ChannelExchangeError("pcmgr", "transport", "invalid call");
   }
@@ -243,13 +243,21 @@ async function callPcmgr(command, guid, request, timeoutMs) {
   key = Buffer.from(sessionKey);
   iv = Buffer.from(sessionIv);
   seq = seq + 1 >>> 0;
-  const head = Buffer.concat([
-    Buffer.from([10, 16]),
-    guid,
-    Buffer.from([18, 0]),
-    Buffer.from([26, 22]),
-    Buffer.from("thisisjustatestaccount")
-  ]);
+  const head = options.legacyHead
+    ? Buffer.concat([
+      Buffer.from([10, 16]),
+      guid,
+      Buffer.from([18, 0]),
+      Buffer.from([26, 20]),
+      Buffer.from("thisisjustatestaccount")
+    ])
+    : Buffer.concat([
+      Buffer.from([10, 16]),
+      guid,
+      Buffer.from([18, 0]),
+      Buffer.from([26, 22]),
+      Buffer.from("thisisjustatestaccount")
+    ]);
   const body = Buffer.concat([
     Buffer.from([8]),
     encodeVarint(seq),
