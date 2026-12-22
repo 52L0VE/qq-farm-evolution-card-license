@@ -40,7 +40,7 @@ const CHANNELS = {
 };
 const DEFAULT_CHANNEL = "appstore2";
 const CHANNEL_ORDER = ["appstore", "appstore2", "gameassist", "ldplayer", "qbbrowser", "pcmgr"];
-const UNAVAILABLE = ["qbbrowser", "pcmgr"];
+const UNAVAILABLE = ["qbbrowser"];
 function isChannelId(value) {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(CHANNELS, value);
 }
