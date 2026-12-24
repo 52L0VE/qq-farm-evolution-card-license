@@ -59,6 +59,8 @@ const {
 const { registerAdminProxyRoutes } = require("./admin-proxy-routes");
 const { registerAdminPublicInfoRoutes } = require("./admin-public-info-routes");
 const { registerAdminQqLoginRoutes } = require("./admin-qq-login-routes");
+const { registerAdminNapcatLoginRoutes } = require("./admin-napcat-login-routes");
+const { createQqLoginGateway } = require("../services/qq-login-gateway");
 const { registerAdminQrLoginRoutes } = require("./admin-qr-login-routes");
 const { createAdminRouteHelpers } = require("./admin-route-helpers");
 const { registerAdminSettingsRoutes } = require("./admin-settings-routes");
@@ -74,6 +76,17 @@ const {
 const userStore = require("../models/user-store");
 
 const adminLogger = createModuleLogger("admin");
+const adminQqLoginGateway = createQqLoginGateway({
+  configProvider: () => {
+    const saved = store.getQqAuthGatewayConfig();
+    if (saved) return saved;
+    return {
+      enabled: process.env.FARM_QQ_AUTH_ENABLED === "1",
+      endpoint: process.env.FARM_QQ_AUTH_ENDPOINT || "",
+      signature: process.env.FARM_QQ_AUTH_SIGNATURE || "",
+    };
+  },
+});
 const DEFAULT_ALLOWED_ORIGINS = [
   "http://localhost:5173",
   "http://localhost:3000",
@@ -430,7 +443,8 @@ function startAdminServer(dataProvider) {
   registerWxLoginQrImageRoute(app);
   registerAuthGate(app, requireAdminToken);
   registerRequestTimeoutGuard(app);
-  registerAdminQqLoginRoutes({ app, requireAdminToken });
+  registerAdminQqLoginRoutes({ app, requireAdminToken, manager: adminQqLoginGateway, store });
+  registerAdminNapcatLoginRoutes({ app, requireAdminToken, store });
   registerAdminPublicInfoRoutes({
     app,
     provider,
@@ -594,6 +608,7 @@ function startAdminServer(dataProvider) {
   });
   const emitLogSnapshots = registerAdminAccountRoutes({
     app,
+    requireAdminToken,
     provider,
     getIo: () => io,
     getSocketSession,
