@@ -154,6 +154,12 @@ test('微信凭据按服务端有效期续期，不再每半小时真实刷新',
     nextCredentialKeepaliveDelayMs(account, { reason: 'definitive', random: () => 0 }),
     WX_KEEPALIVE_TERMINAL_RECHECK_MS,
   );
+
+  const longLived = { wxCredentialExpiresAt: now + 59 * 24 * 60 * 60000 };
+  assert.equal(
+    nextCredentialKeepaliveDelayMs(longLived, { now, random: () => 0 }),
+    2 ** 31 - 1,
+  );
 });
 
 test('在线账号不再按固定周期换 Code 或重启 Worker', () => {

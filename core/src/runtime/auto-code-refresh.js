@@ -13,6 +13,7 @@ function defaultGetAccountHttpApiCode(config) {
 
 const { bindingIdentity } = require('./session-registry');
 
+const NODE_MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 const WX_KEEPALIVE_AHEAD_MIN_MS = 35 * 60000;
 const WX_KEEPALIVE_AHEAD_MAX_MS = 45 * 60000;
 const WX_KEEPALIVE_MIGRATION_MIN_MS = 2000;
@@ -52,7 +53,7 @@ function nextCredentialKeepaliveDelayMs(account = {}, options = {}) {
   const ahead = randomDelayBetween(WX_KEEPALIVE_AHEAD_MIN_MS, WX_KEEPALIVE_AHEAD_MAX_MS, random);
   const delay = expiresAt - now - ahead;
   return delay > 0
-    ? Math.floor(delay)
+    ? Math.min(Math.floor(delay), NODE_MAX_TIMER_DELAY_MS)
     : randomDelayBetween(WX_KEEPALIVE_MIGRATION_MIN_MS, WX_KEEPALIVE_MIGRATION_MAX_MS, random);
 }
 
@@ -673,6 +674,13 @@ function createAutoCodeRefreshService(deps) {
       scheduler.setTimeoutTask(taskName, delayMs, async () => {
         const latest = currentKeepaliveAccount();
         if (!latest) return;
+        if (delayMs >= NODE_MAX_TIMER_DELAY_MS) {
+          const expiresAt = Number(latest.wxCredentialExpiresAt) || 0;
+          if (expiresAt > Date.now() + WX_KEEPALIVE_AHEAD_MAX_MS) {
+            scheduleNextKeepalive('normal');
+            return;
+          }
+        }
         let nextReason = 'normal';
         try {
           const result = await keepCredentialAlive(latest, { shouldStart: () => !!currentKeepaliveAccount() });
