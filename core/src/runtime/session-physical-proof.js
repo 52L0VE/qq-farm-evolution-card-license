@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const { accountsAt } = require('./session-update');
 const { connectSession } = require('./session-registry');
+const { processIsLive } = require('./session-records');
 function tcpSockets(pid) {
     const owned = new Set(fs.readdirSync(`/proc/${pid}/fd`).flatMap(fd => {
         try { const m = fs.readlinkSync(`/proc/${pid}/fd/${fd}`).match(/^socket:\[(\d+)\]$/); return m ? [m[1]] : []; } catch { return []; }
@@ -17,7 +18,8 @@ async function capture(dataDir) {
     const hosts = [];
     for (const account of accountsAt(dataDir).filter(a => a.autoLogin !== false)) {
         const session = await connectSession(dataDir, account);
-        if (session.state === 'absent') continue;
+        if (session.state === 'absent' || (session.state === 'stale'
+            && !processIsLive(session.descriptor?.pid, session.descriptor?.starttime))) continue;
         if (session.state !== 'present') throw new Error('physical_session_unproven');
         try {
             const { facts } = await session.client.call('status', {}, 10000);
@@ -50,5 +52,8 @@ function samePhysicalCapture(before, after) {
             && item.sockets.some(socket => current.sockets.includes(socket));
     });
 }
-async function verify(dataDir, before) { return samePhysicalCapture(before, await capture(dataDir)); }
+async function verify(dataDir, before) {
+    try { return samePhysicalCapture(before, await capture(dataDir)); }
+    catch { return false; }
+}
 module.exports = { capture, verify, samePhysicalCapture, tcpSockets };
