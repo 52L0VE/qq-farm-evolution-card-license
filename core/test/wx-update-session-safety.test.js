@@ -9,7 +9,7 @@ const prefix = path.resolve(os.tmpdir(), 'wx-update-session-safety-');
 assert.equal(path.dirname(prefix), path.resolve(os.tmpdir()));
 const temporary = fs.mkdtempSync(prefix);
 process.env.FARM_DATA_DIR = path.join(temporary, 'data');
-const { WxLoginService } = require('../src/services/wx-login/service');
+const { WxLoginService } = require('../src/services/wx-login/multi-channel-service');
 const { sanitizeMeta } = require('../src/services/logger');
 const { createWxRestartCoordinator, consumeWxRestartHandoff } = require('../src/runtime/wx-restart-handoff');
 test.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
@@ -21,7 +21,7 @@ function adapterFixture({ failSave = false, Service = WxLoginService } = {}) {
   const modules = {
     'node:crypto': require('node:crypto'),
     './logger': { createModuleLogger: () => ({ info() {}, warn: (message, data) => logs.push(sanitizeMeta(data)) }) },
-    './wx-login/service': { WxLoginService: Service },
+    './wx-login/multi-channel-service': { WxLoginService: Service },
     '../models/store': {
       getAccounts: () => ({ accounts: [{ ...stored }] }),
       addOrUpdateAccount: patch => { if (failSave) throw new Error('private-storage-path'); stored = { ...stored, ...patch }; },

@@ -10,7 +10,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-login-channels-'));
 process.env.FARM_DATA_DIR = dataDir;
 test.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
-const { listChannels, defaultChannel, isChannelAvailable } = require('../src/services/wx-login/service');
+const { listChannels, defaultChannel, isChannelAvailable } = require('../src/services/wx-login/multi-channel-service');
 const adapter = require('../src/services/wx-login-adapter');
 
 test('微信扫码渠道注册表保留完整选项并标注不可用渠道', () => {

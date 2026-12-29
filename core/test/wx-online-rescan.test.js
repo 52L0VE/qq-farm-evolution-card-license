@@ -64,7 +64,7 @@ async function setupOnlineRoute() {
     return { accounts: [account] };
   };
   const adapter = load('services/wx-login-adapter.js', {
-    './wx-login/service': { WxLoginService: FixtureService },
+    './wx-login/multi-channel-service': { WxLoginService: FixtureService },
     './logger': { createModuleLogger: () => ({ info() {}, warn() {}, error() {} }) },
     '../models/store': { getAccounts: () => ({ accounts: [account] }), addOrUpdateAccount: save },
   });
@@ -161,7 +161,7 @@ test('在线扫码保存：新 Code 经真实 restartAccount→manager 重建连
     return { accounts: [account] };
   };
   const adapter = load('services/wx-login-adapter.js', {
-    './wx-login/service': { WxLoginService: ChainScanService },
+    './wx-login/multi-channel-service': { WxLoginService: ChainScanService },
     './logger': { createModuleLogger: () => ({ info() {}, warn() {}, error() {} }) },
     '../models/store': { getAccounts: () => ({ accounts: [account] }), addOrUpdateAccount: save },
   });

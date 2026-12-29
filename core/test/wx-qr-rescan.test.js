@@ -134,7 +134,7 @@ async function setup(createManager) {
     return { accounts: accounts.map(item => ({ ...item })) };
   };
   const adapter = load('services/wx-login-adapter.js', {
-    './wx-login/service': { WxLoginService: FixtureService },
+    './wx-login/multi-channel-service': { WxLoginService: FixtureService },
     './logger': { createModuleLogger: () => ({ info() {}, warn() {}, error() {} }) },
     '../models/store': { getAccounts: () => ({ accounts }), addOrUpdateAccount: save },
   });
@@ -707,7 +707,7 @@ test('同二维码并发检查只产生一次轮询与兑换，取消后不再�
       async fetchUserInfo() { return {}; }
     }
     const adapter = load('services/wx-login-adapter.js', {
-      './wx-login/service': { WxLoginService: Fake },
+      './wx-login/multi-channel-service': { WxLoginService: Fake },
       './logger': { createModuleLogger: () => ({ warn() {} }) },
       '../models/store': {},
     });
@@ -765,7 +765,7 @@ test('a delayed phone confirmation uses the original live registration and retir
       return reply({});
     } });
     const adapter = load('services/wx-login-adapter.js', {
-      './wx-login/service': wx, './logger': { createModuleLogger: () => ({ warn() {} }) }, '../models/store': {},
+      './wx-login/multi-channel-service': wx, './logger': { createModuleLogger: () => ({ warn() {} }) }, '../models/store': {},
     }, { Date: { now: () => clock } });
     const result = await adapter.getQRCode('user');
     assert.equal(result.Success, mode !== 'image', result.Message);
@@ -816,7 +816,7 @@ test('微信 HTTP 403 按实际阶段计入运行反馈，拒绝后不改账号�
     }
   }
   const adapter = load('services/wx-login-adapter.js', {
-    './wx-login/service': { WxLoginService: Scan },
+    './wx-login/multi-channel-service': { WxLoginService: Scan },
     './evolution-issue-inbox': { recordRuntimeIssue: (...args) => incidents.push(args) },
     './logger': { createModuleLogger: () => logger },
     '../models/store': { getAccounts: () => [account], addOrUpdateAccount: data => Object.assign(account, data) },

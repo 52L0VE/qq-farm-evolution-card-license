@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { WxLoginService } = require('../src/services/wx-login/service');
+const { WxLoginService } = require('../src/services/wx-login/multi-channel-service');
 const { isDefinitiveWxCredentialError, shouldRefreshWxCredentialForCodeError } = require('../src/services/wx-login-adapter');
 
 function jsonResponse(value) {
